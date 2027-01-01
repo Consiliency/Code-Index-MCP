@@ -29,10 +29,11 @@ CHUNK_FAILURE_KEY = "chunk_failure"
 
 #: In the ``metadata`` of a file row: its symbols have the names that the source declares.
 #: Older versions stored node types, such as ``struct_item``, as names in these languages,
-#: and left out C# names with letters such as ``ö`` (Consiliency/Code-Index-MCP#218). So a
-#: row without the key is read again.
+#: and left out C# names with letters such as ``ö`` (Consiliency/Code-Index-MCP#218). Java
+#: types had their package in the name, and words in comments and calls were methods (#227).
+#: So a row without the key is read again.
 DECLARED_NAMES_KEY = "declared_names"
-DECLARED_NAMES_LANGUAGES = ("c_sharp", "csharp", "kotlin", "rust", "swift")
+DECLARED_NAMES_LANGUAGES = ("c_sharp", "csharp", "java", "kotlin", "rust", "swift")
 #: The same for Kotlin, whose rows got the key above while ``計算する`` was still stored as
 #: ``する``. A key of its own, so that a version that knows only the first one is content.
 WHOLE_NAMES_KEY = "whole_names"

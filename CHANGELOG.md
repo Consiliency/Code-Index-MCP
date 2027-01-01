@@ -522,6 +522,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     broken one, or one that extends an npm package, does no harm. Path mappings
     were not used for the index before, and still are not.
   - `.mts` and `.cts` files are still not indexed.
+- **Java projects are indexed, and Java names are found** (Consiliency/Code-Index-MCP#227).
+  Records, switch expressions, text blocks and `module-info.java` stopped a build, and
+  so did a comment with many blanks before a `;` in some files. The names now come from
+  the syntax tree and no longer from `javalang` or a text search.
+  - `symbol_lookup` finds classes, interfaces, enums, records, annotation types,
+    methods and fields by their simple name, with the line of the name. Before, a type
+    was found only with its package. `a.Foo` still works, and `Outer.Inner`,
+    `Foo.method` and `a.Foo.method` work too.
+  - A nested type is now `a.Outer.Inner`. Earlier versions called it `a.Inner`, and that
+    name is no longer found.
+  - A constructor has the name of its type, so `Foo` gives the type; `Foo.Foo` gives the
+    constructor.
+  - Words in comments, texts and calls are no methods any more.
+  - Enum constants, record components and modules are no symbols, as before. Their text
+    is searched.
+  - Java still needs the `java` extra. Without it, Java files are not indexed.
+  - **When upgrading**, run `mcp-index repository sync` with the `java` extra installed.
+    It reads the Java files of an older index again, in the same way as the files of the
+    languages in the next entry.
 - **`symbol_lookup` finds Rust, Swift and Kotlin types by name, and C# names with
   other than English letters** (Consiliency/Code-Index-MCP#218). Most of these
   types were stored under the name of a syntax node, such as `struct_item` or

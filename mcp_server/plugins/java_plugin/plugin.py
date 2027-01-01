@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 import javalang
+from chunker.parser import acquire_parser
 
-from mcp_server.core.parse_failures import is_environment_failure
 from mcp_server.plugin_base import (
     IndexShard,
     Reference,
@@ -33,6 +32,117 @@ from .import_resolver import JavaImportInfo, JavaImportResolver
 from .type_analyzer import JavaTypeAnalyzer, JavaTypeInfo
 
 logger = logging.getLogger(__name__)
+
+
+#: The declarations that are symbols, with the kind to store.
+_TYPE_KINDS = {
+    "class_declaration": "class",
+    "interface_declaration": "interface",
+    "enum_declaration": "enum",
+    "record_declaration": "record",
+    "annotation_type_declaration": "annotation",
+}
+_MEMBER_KINDS = {
+    "method_declaration": "method",
+    "annotation_type_element_declaration": "method",
+    "constructor_declaration": "constructor",
+    "compact_constructor_declaration": "constructor",
+    "field_declaration": "field",
+    "constant_declaration": "field",  # In an interface.
+}
+
+
+def _text(node: Any) -> str:
+    return " ".join(node.text.decode("utf-8").split())
+
+
+def _signature(node: Any, declarator: Any) -> str:
+    """The declaration without annotations, comments, body and the value of a field."""
+    parts = []
+    for child in node.children:
+        if child.type == "modifiers":
+            parts += [_text(word) for word in child.children if not word.is_named]
+        elif child.type == "variable_declarator":
+            if child == declarator:
+                value = child.child_by_field_name("value")
+                end = value.prev_sibling.start_byte if value else child.end_byte
+                name = child.text[: end - child.start_byte].decode("utf-8")
+                parts.append(" ".join(name.split()))
+        elif child.type not in {",", ";", "line_comment", "block_comment", "ERROR"} and (
+            child != node.child_by_field_name("body")
+        ):
+            parts.append(_text(child))
+    return " ".join(parts).replace(" (", "(")
+
+
+def _declarations(content: str) -> Tuple[str, List[JavaImportInfo], List[Dict[str, Any]]]:
+    """Package, imports and symbols of a Java file, in the order of the source.
+
+    They come from the syntax tree, which knows current Java and goes on after an error
+    (Consiliency/Code-Index-MCP#227). ``javalang`` knows neither records nor modules.
+    """
+    with acquire_parser("java") as parser:
+        # The parser takes a NUL for the end of the file.
+        root = parser.parse(content.replace("\0", " ").encode("utf-8")).root_node
+
+    package = ""
+    imports: List[JavaImportInfo] = []
+    symbols: List[Dict[str, Any]] = []
+    pending = [(root, "")]
+    while pending:
+        node, owner = pending.pop()
+        kind = _TYPE_KINDS.get(node.type) or _MEMBER_KINDS.get(node.type)
+        if node.type in {"package_declaration", "import_declaration"}:
+            named = {child.type: child for child in node.children}
+            path = named.get("scoped_identifier") or named.get("identifier")
+            if path is None:
+                continue
+            if node.type == "package_declaration":
+                package = _text(path)
+            else:
+                imports.append(
+                    JavaImportInfo(
+                        module_path=_text(path),
+                        is_static="static" in named,
+                        is_wildcard="asterisk" in named,
+                        line_number=node.start_point[0] + 1,
+                    )
+                )
+            continue
+        if kind:
+            declarators = node.children_by_field_name("declarator") or [node]
+            for declarator in declarators:
+                found = declarator.child_by_field_name("name")
+                if found is None or not found.text:
+                    continue
+                before = found.prev_sibling
+                if (
+                    node.type in _TYPE_KINDS
+                    and root.has_error
+                    and before is not None
+                    and before.end_point[0] < found.start_point[0]
+                ):
+                    # ``class``, new line, ``void foo() {}``: the parser takes ``void`` for
+                    # the missing name.
+                    continue
+                name = found.text.decode("utf-8")
+                line, end_line = found.start_point[0] + 1, declarator.end_point[0] + 1
+                qualified_name = ".".join(filter(None, (owner or package, name)))
+                symbols.append(
+                    {
+                        "symbol": name,
+                        "qualified_name": qualified_name,
+                        "kind": kind,
+                        "language": "java",
+                        "signature": _signature(node, declarator),
+                        "line": line,
+                        "span": (line, end_line),
+                    }
+                )
+                if node.type in _TYPE_KINDS:
+                    owner = qualified_name
+        pending.extend((child, owner) for child in reversed(node.children))
+    return package, imports, symbols
 
 
 class JavaCrossFileAnalyzer(ICrossFileAnalyzer):
@@ -188,15 +298,14 @@ class JavaCrossFileAnalyzer(ICrossFileAnalyzer):
         ``transitive_dependents`` holds the dependents of the direct dependents, one level
         further and no more, so files that use each other are no problem.
         """
-        references = self._referencing_files(file_path)
-        direct = set(references)
+        direct = set(self._referencing_files(file_path))
         transitive = {
             name for direct_file in direct for name in self._referencing_files(direct_file)
         }
         return {
             "direct_dependents": list(direct),
             "transitive_dependents": list(transitive - direct - {file_path}),
-            "affected_tests": [name for name in references if "test" in name.lower()],
+            "affected_tests": [name for name in direct if "test" in name.lower()],
         }
 
 
@@ -314,318 +423,27 @@ class Plugin(SpecializedPluginBase):
     def indexFile(self, path: str | Path, content: str) -> IndexShard:
         """Index a Java file."""
         path = str(path)
-        symbols = []
 
-        try:
-            # Parse with javalang
-            tree = javalang.parse.parse(content)
+        # Index the text for search. Fails if the grammar of Java is missing.
+        super().indexFile(path, content)
 
-            # Extract package
-            package = tree.package.name if tree.package else ""
-
-            # Index imports
-            imports = []
-            for import_decl in tree.imports:
-                import_info = JavaImportInfo(
-                    module_path=import_decl.path,
-                    is_static=import_decl.static,
-                    is_wildcard=import_decl.wildcard,
-                    line_number=import_decl.position[0] if import_decl.position else 0,
-                )
-                imports.append(import_info)
-
-                # Add to import resolver (only if it's been created)
-                if hasattr(self, "_import_resolver") and self._import_resolver:
-                    self.import_resolver.add_import(path, import_info)
-
-            self._import_statements[path] = imports
-
-            # Index classes
-            for _, node in tree.filter(javalang.tree.ClassDeclaration):
-                symbol = self._create_symbol_from_class(node, package, path)
-                symbols.append(symbol)
-
-                # Analyze type (only if type analyzer is available)
-                if hasattr(self, "_type_analyzer") and self._type_analyzer:
-                    self.type_analyzer.analyze_file(path, content)
-
-            # Index interfaces
-            for _, node in tree.filter(javalang.tree.InterfaceDeclaration):
-                symbol = self._create_symbol_from_interface(node, package, path)
-                symbols.append(symbol)
-
-            # Index methods
-            for _, node in tree.filter(javalang.tree.MethodDeclaration):
-                symbol = self._create_symbol_from_method(node, package, path)
-                symbols.append(symbol)
-
-            # Index fields
-            for _, node in tree.filter(javalang.tree.FieldDeclaration):
-                for declarator in node.declarators:
-                    symbol = self._create_symbol_from_field(node, declarator, package, path)
-                    symbols.append(symbol)
-
-        except Exception as e:
-            if is_environment_failure(e):
-                raise  # Not about this file, so the build must fail (#208).
-            logger.warning(f"Failed to parse {path} with javalang: {e}")
-            # Fallback to regex-based parsing
-            symbols = self._fallback_index(content, path)
+        package, imports, symbols = _declarations(content)
+        self._import_statements[path] = imports
+        # The analyzers exist only after their first use, and never during pre-indexing.
+        if getattr(self, "_import_resolver", None):
+            for import_info in imports:
+                self.import_resolver.add_import(path, import_info)
+        if getattr(self, "_type_analyzer", None):
+            self.type_analyzer.analyze_file(path, content)
 
         # Store symbols for cross-reference
         self._file_symbols[path] = symbols
 
         # Update package structure
         if package:
-            if package not in self._package_structure:
-                self._package_structure[package] = set()
-            self._package_structure[package].add(path)
-
-        # Also use base class indexing for text search
-        _ = super().indexFile(path, content)
+            self._package_structure.setdefault(package, set()).add(path)
 
         return IndexShard(file=path, symbols=symbols, language="java")
-
-    def _create_symbol_from_class(self, node, package: str, file_path: str) -> Dict:
-        """Create symbol definition from class declaration."""
-        full_name = f"{package}.{node.name}" if package else node.name
-
-        # Build signature
-        signature_parts = []
-
-        # Add modifiers
-        if node.modifiers:
-            signature_parts.extend(node.modifiers)
-
-        signature_parts.append("class")
-        signature_parts.append(node.name)
-
-        # Add generics
-        if node.type_parameters:
-            params = [p.name for p in node.type_parameters]
-            signature_parts.append(f"<{', '.join(params)}>")
-
-        # Add extends
-        if node.extends:
-            signature_parts.append("extends")
-            signature_parts.append(node.extends.name)
-
-        # Add implements
-        if node.implements:
-            signature_parts.append("implements")
-            impl_names = [i.name for i in node.implements]
-            signature_parts.append(", ".join(impl_names))
-
-        return {
-            "symbol": full_name,
-            "kind": "class",
-            "language": "java",
-            "signature": " ".join(signature_parts),
-            "doc": self._extract_javadoc(node),
-            "defined_in": file_path,
-            "line": node.position[0] if node.position else 0,
-            "span": ((node.position[0], node.position[0] + 1) if node.position else (0, 1)),
-        }
-
-    def _create_symbol_from_interface(self, node, package: str, file_path: str) -> Dict:
-        """Create symbol definition from interface declaration."""
-        full_name = f"{package}.{node.name}" if package else node.name
-
-        signature_parts = []
-        if node.modifiers:
-            signature_parts.extend(node.modifiers)
-
-        signature_parts.append("interface")
-        signature_parts.append(node.name)
-
-        if node.type_parameters:
-            params = [p.name for p in node.type_parameters]
-            signature_parts.append(f"<{', '.join(params)}>")
-
-        if node.extends:
-            signature_parts.append("extends")
-            extends_names = [e.name for e in node.extends]
-            signature_parts.append(", ".join(extends_names))
-
-        return {
-            "symbol": full_name,
-            "kind": "interface",
-            "language": "java",
-            "signature": " ".join(signature_parts),
-            "doc": self._extract_javadoc(node),
-            "defined_in": file_path,
-            "line": node.position[0] if node.position else 0,
-            "span": ((node.position[0], node.position[0] + 1) if node.position else (0, 1)),
-        }
-
-    def _create_symbol_from_method(self, node, package: str, file_path: str) -> Dict:
-        """Create symbol definition from method declaration."""
-        # Get containing class
-        parent_class = self._find_parent_type(node)
-        class_name = parent_class.name if parent_class else ""
-
-        full_name = (
-            f"{package}.{class_name}.{node.name}" if package else f"{class_name}.{node.name}"
-        )
-
-        # Build signature
-        signature_parts = []
-
-        if node.modifiers:
-            signature_parts.extend(node.modifiers)
-
-        # Return type
-        if node.return_type:
-            signature_parts.append(self._type_to_string(node.return_type))
-        else:
-            signature_parts.append("void")
-
-        signature_parts.append(node.name)
-
-        # Parameters
-        params = []
-        if node.parameters:
-            for param in node.parameters:
-                param_str = f"{self._type_to_string(param.type)} {param.name}"
-                params.append(param_str)
-
-        signature_parts.append(f"({', '.join(params)})")
-
-        # Throws
-        if node.throws:
-            signature_parts.append("throws")
-            throws = [t.name for t in node.throws]
-            signature_parts.append(", ".join(throws))
-
-        return {
-            "symbol": node.name,  # Use simple name for methods
-            "kind": "method",
-            "language": "java",
-            "signature": " ".join(signature_parts),
-            "doc": self._extract_javadoc(node),
-            "defined_in": file_path,
-            "line": node.position[0] if node.position else 0,
-            "span": ((node.position[0], node.position[0] + 1) if node.position else (0, 1)),
-            "full_name": full_name,
-        }
-
-    def _create_symbol_from_field(self, node, declarator, package: str, file_path: str) -> Dict:
-        """Create symbol definition from field declaration."""
-        # Get containing class
-        parent_class = self._find_parent_type(node)
-        class_name = parent_class.name if parent_class else ""
-
-        full_name = (
-            f"{package}.{class_name}.{declarator.name}"
-            if package
-            else f"{class_name}.{declarator.name}"
-        )
-
-        # Build signature
-        signature_parts = []
-
-        if node.modifiers:
-            signature_parts.extend(node.modifiers)
-
-        signature_parts.append(self._type_to_string(node.type))
-        signature_parts.append(declarator.name)
-
-        return {
-            "symbol": declarator.name,
-            "kind": "field",
-            "language": "java",
-            "signature": " ".join(signature_parts),
-            "doc": self._extract_javadoc(node),
-            "defined_in": file_path,
-            "line": node.position[0] if node.position else 0,
-            "span": ((node.position[0], node.position[0] + 1) if node.position else (0, 1)),
-            "full_name": full_name,
-        }
-
-    def _find_parent_type(self, node) -> Optional[Any]:
-        """Find the parent class/interface of a node."""
-        # This is simplified - would need proper AST traversal
-        return None
-
-    def _type_to_string(self, type_node) -> str:
-        """Convert type node to string representation."""
-        if hasattr(type_node, "name"):
-            base = type_node.name
-
-            # Handle generic arguments
-            if hasattr(type_node, "arguments") and type_node.arguments:
-                args = [self._type_to_string(arg) for arg in type_node.arguments]
-                base += f"<{', '.join(args)}>"
-
-            # Handle array dimensions
-            if hasattr(type_node, "dimensions") and type_node.dimensions:
-                base += "[]" * len(type_node.dimensions)
-
-            return base
-
-        return str(type_node)
-
-    def _extract_javadoc(self, node) -> Optional[str]:
-        """Extract Javadoc comment for a node."""
-        # Simplified - would need to parse actual Javadoc comments
-        return None
-
-    def _fallback_index(self, content: str, file_path: str) -> List[Dict]:
-        """Fallback regex-based indexing."""
-        symbols = []
-
-        # Extract package
-        package_match = re.search(r"package\s+([\w.]+)\s*;", content)
-        package = package_match.group(1) if package_match else ""
-
-        # Find class declarations
-        class_pattern = r"(?:public\s+)?(?:abstract\s+)?(?:final\s+)?class\s+(\w+)"
-        for match in re.finditer(class_pattern, content):
-            class_name = match.group(1)
-            full_name = f"{package}.{class_name}" if package else class_name
-
-            symbols.append(
-                {
-                    "symbol": full_name,
-                    "kind": "class",
-                    "language": "java",
-                    "signature": match.group(0),
-                    "doc": None,
-                    "defined_in": file_path,
-                    "line": content[: match.start()].count("\n") + 1,
-                    "span": (
-                        content[: match.start()].count("\n") + 1,
-                        content[: match.end()].count("\n") + 1,
-                    ),
-                }
-            )
-
-        # Find method declarations
-        method_pattern = r"(?:public|private|protected)?\s*(?:static)?\s*(?:final)?\s*(?:synchronized)?\s*(?:[\w<>,\s]+)\s+(\w+)\s*\([^)]*\)"
-        for match in re.finditer(method_pattern, content):
-            method_name = match.group(1)
-
-            # Skip constructors and keywords
-            if method_name in ["if", "while", "for", "switch", "catch", "try"]:
-                continue
-
-            symbols.append(
-                {
-                    "symbol": method_name,
-                    "kind": "method",
-                    "language": "java",
-                    "signature": match.group(0).strip(),
-                    "doc": None,
-                    "defined_in": file_path,
-                    "line": content[: match.start()].count("\n") + 1,
-                    "span": (
-                        content[: match.start()].count("\n") + 1,
-                        content[: match.end()].count("\n") + 1,
-                    ),
-                }
-            )
-
-        return symbols
 
     def getDefinition(self, symbol: str) -> Optional[SymbolDef]:
         """Get enhanced definition with Java-specific information."""
@@ -679,7 +497,7 @@ class Plugin(SpecializedPluginBase):
                 # Find file containing this type
                 for file_path, symbols in self._file_symbols.items():
                     for symbol in symbols:
-                        if symbol["symbol"] == query:
+                        if symbol["qualified_name"] == query:
                             results.insert(
                                 0,
                                 SearchResult(

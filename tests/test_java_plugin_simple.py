@@ -41,10 +41,11 @@ public class HelloWorld {
 
     shard = plugin.indexFile("HelloWorld.java", java_code)
     assert [(symbol["kind"], symbol["symbol"]) for symbol in shard["symbols"]] == [
-        ("class", "com.example.HelloWorld"),
+        ("class", "HelloWorld"),
+        ("field", "message"),
+        ("constructor", "HelloWorld"),
         ("method", "sayHello"),
         ("method", "main"),
-        ("field", "message"),
     ]
 
     lines = [result["line"] for result in plugin.search("HelloWorld")]

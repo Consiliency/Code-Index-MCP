@@ -8,6 +8,7 @@ for efficient full-text search capabilities.
 import functools
 import hashlib
 import heapq
+import importlib.util
 import json
 import logging
 import re
@@ -386,16 +387,22 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
     marker = read_grammar_degradation(conn)
     if marker and marker.get("unreadable"):
         return marker  # Only a full rebuild helps, and that one renews every row.
+    # Without its extra no build stores Java files: reading them again would only remove them.
+    languages = [
+        name
+        for name in DECLARED_NAMES_LANGUAGES
+        if name != "java" or importlib.util.find_spec("javalang") is not None
+    ]
     try:
         rows = conn.execute(
             "SELECT relative_path, language FROM files WHERE COALESCE(is_deleted, 0) = 0 "
-            f"AND language IN ({', '.join('?' for _ in DECLARED_NAMES_LANGUAGES)}) "
+            f"AND language IN ({', '.join('?' for _ in languages)}) "
             "AND instr(COALESCE(metadata, ''), iif(language = 'kotlin', ?, ?)) = 0 "
             # In these languages a file without any symbol can be one whose names were missed.
-            "AND (language IN ('c_sharp', 'csharp', 'kotlin') "
+            "AND (language IN ('c_sharp', 'csharp', 'java', 'kotlin') "
             "OR EXISTS (SELECT 1 FROM symbols WHERE file_id = files.id))",
             (
-                *DECLARED_NAMES_LANGUAGES,
+                *languages,
                 f'"{WHOLE_NAMES_KEY}": true',
                 f'"{DECLARED_NAMES_KEY}": true',
             ),
@@ -2618,17 +2625,18 @@ class SQLiteStore:
     def get_symbol(
         self, name: str, kind: Optional[str] = None, *, include_aliases: bool = False
     ) -> List[Dict]:
-        """Probe literal names and owner-verified Python methods in one snapshot.
+        """Probe literal names and owner-verified Python and Java names in one snapshot.
 
-        Python stores the indexed leaf and the class in metadata. Other workers
-        store qualified names, whose leaf aliases are opt-in for the dispatcher.
+        Python stores the indexed leaf and the class in metadata, Java the leaf and the
+        name with package and class. Other workers store qualified names, whose leaf
+        aliases are opt-in for the dispatcher.
         """
         select = f"""SELECT s.*, f.path AS file_path, f.relative_path, f.language
                     FROM symbols s JOIN files f ON s.file_id = f.id WHERE {self._active_owner} AND """
         sql = select + "s.name = ? COLLATE BINARY"
         params = [name]
         owner, _, leaf = name.rpartition(".")
-        if owner.isidentifier() and leaf.isidentifier():
+        if owner and leaf:
             sql += " UNION ALL " + select + "s.name = ? COLLATE BINARY"
             params.append(leaf)
         elif include_aliases and "." not in name and "::" not in name:
@@ -2655,6 +2663,13 @@ class SQLiteStore:
                         result["qualified_name"] = qualified
                         if name == qualified:
                             result["name"] = qualified
+                elif row["language"] == "java":
+                    # ``Entry``, ``Map.Entry`` and ``java.util.Map.Entry`` name one type.
+                    qualified = json.loads(row["metadata"] or "{}").get("qualified_name")
+                    if isinstance(qualified, str):
+                        result["qualified_name"] = qualified
+                        if f".{qualified}".endswith(f".{name}"):
+                            result["name"] = name
                 if matches_symbol_name(result["name"], row["kind"], name):
                     results.append(result)
         return results
