@@ -62,7 +62,7 @@ X-Index-Coverage: {"state": "degraded", "incomplete_file_count": 1, "incomplete_
   Text search finds them, but symbols and semantic results are missing. The count
   is exact; at most 5 are named, and none outside `MCP_ALLOWED_ROOTS`
 - `old_name_file_count`: Rust, Swift, Kotlin and C# files whose symbols an older
-  version stored wrongly or not at all. `/symbol` can miss them, or give a wrong
+  version may have stored wrongly or not at all. `/symbol` can miss them, or give a wrong
   kind or line, until the next sync
 - `unreadable`: `true` if another version recorded the gaps in an unknown form
 

@@ -3,8 +3,9 @@
 import logging
 import re
 import unicodedata
+from bisect import bisect_right
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -18,8 +19,7 @@ _NAME_MARKS = "".join(
     if unicodedata.category(char) in ("Mn", "Mc", "Pc", "Cf")
 )
 _ANY_NAME = rf"[^\W\d][\w{_NAME_MARKS}]*"
-#: A name with at least one character outside ASCII (Consiliency/Code-Index-MCP#218).
-_WIDE_NAME = rf"(?=[A-Za-z0-9_]*[^\x00-\x7F]){_ANY_NAME}"
+_NAMES = re.compile(_ANY_NAME)
 
 #: The head of a type without base types.
 _TYPE_HEAD = re.compile(
@@ -29,58 +29,147 @@ _TYPE_HEAD = re.compile(
 _TYPE_KEYWORD = re.compile(r"(?<!@)\b(?:class|interface|struct|enum|record)\s+\Z")
 #: The same where code uses a name that was declared elsewhere, or names a namespace.
 _USE_KEYWORD = re.compile(
-    r"(?<!@)\b(?:and|as|await|case|else|goto|in|is|namespace|new|not|operator|or|out|return"
-    r"|throw|using|when|yield)\s+\Z"
+    r"(?<!@)\b(?:as|await|case|else|goto|is|namespace|new|not|operator|return|throw|using)\s+\Z"
 )
 
-
-def _before_name(match: re.Match[str]) -> str:
-    """The matched text before the name, and the character before the match."""
-    return match.string[max(match.start() - 1, 0) : match.start("name")]
-
-
-def _name_line(match: re.Match[str]) -> int:
-    """The line of the name. The match itself can begin in blank lines or a comment above."""
-    return match.string.count("\n", 0, match.start("name")) + 1
+#: What the patterns below allow before a name, and how much text around a name is searched.
+_TYPE_TEXT = re.compile(r"[\w\[\]<>,\s]*")
+_REACH_BEFORE = 300
+_REACH_AFTER = 5000
 
 
-def _names_a_type(match: re.Match[str]) -> bool:
+@dataclass
+class _Declaration:
+    """Where a pattern matched, and its named groups."""
+
+    content: str
+    start: int
+    name_start: int
+    end: int
+    name_line: int
+    groups: Dict[str, Optional[str]]
+
+    def group(self, name: str) -> str:
+        return self.groups.get(name) or ""
+
+    @property
+    def text(self) -> str:
+        return self.content[self.start : self.end].strip()
+
+    @property
+    def before_name(self) -> str:
+        """The matched text before the name, and the character before the match."""
+        return self.content[max(self.start - 1, 0) : self.name_start]
+
+
+def _names_a_type(found: _Declaration) -> bool:
     """True if a property match is the head of a type: ``class Foo {`` or ``: IBar, IFoo {``."""
-    before = _before_name(match)
-    in_list = match["accessors"].startswith("{") and before.rstrip().endswith((",", ":"))
+    before = found.before_name
+    in_list = found.group("accessors").startswith("{") and before.rstrip().endswith((",", ":"))
     return in_list or _TYPE_KEYWORD.search(before) is not None
 
 
-def _uses_a_name(match: re.Match[str]) -> bool:
+def _uses_a_name(found: _Declaration) -> bool:
     """True if the match is a statement: ``return Foo();``, ``Foo();`` or ``Foo = 1;``."""
-    before = _before_name(match)
+    before = found.before_name
     # Without a type only ``int?   Foo`` and ``int*   Foo`` are declarations.
     return not before[1:].strip() and before[0] not in "?*" or bool(_USE_KEYWORD.search(before))
 
 
-def _declarations(pattern: str, content: str) -> Iterator[re.Match[str]]:
-    """Each match of ``pattern``. ``NAME`` in it is the name, ``ANY`` is one that may follow.
+def _declarations(
+    before: str, after: str, content: str, skip: Callable[[_Declaration], bool] = lambda _: False
+) -> Iterator[_Declaration]:
+    """Each name with a match of the patterns ``before`` and ``after`` it, except ``skip``.
 
-    Names with other than English letters are searched on their own. A match can cover the
-    text of others, such as ``class Foo { int A { get; }`` in the search for properties. In
-    one search the names of one kind would hide some of the other kind.
+    English names first. Names with other letters are searched on their own, because one match
+    can cover several declarations, such as ``class Foo { int A { get; }`` in the search for
+    properties. In one search the names of one kind would hide some of the other kind.
     """
     flags = re.VERBOSE | re.MULTILINE
-    plain = pattern.replace("NAME", _NAME).replace("ANY", _NAME)
-    yield from re.finditer(plain, content, flags)
-    if content.isascii():
-        return
-    wide = re.compile(pattern.replace("NAME", _WIDE_NAME).replace("ANY", _ANY_NAME), flags)
-    position = 0
-    while match := wide.search(content, position):
-        groups = match.groupdict()
-        if ("kind" not in groups and _uses_a_name(match)) or (
-            groups.get("accessors") and _names_a_type(match)
-        ):
-            position = match.end("name")
+    plain = after.replace("ANY", _NAME).replace("VALUE", r"(?P<value>=\s*[^;]+);")
+    seen, line = 0, 1
+    for match in re.finditer(f"{before}(?P<name>{_NAME}){plain}", content, flags):
+        line += content.count("\n", seen, seen := match.start("name"))
+        found = _Declaration(content, match.start(), seen, match.end(), line, match.groupdict())
+        if not skip(found):
+            yield found
+    if not content.isascii():
+        yield from _wide_declarations(before, after, content, skip)
+
+
+def _wide_declarations(
+    before: str, after: str, content: str, skip: Callable[[_Declaration], bool]
+) -> Iterator[_Declaration]:
+    """The names with letters outside ASCII (Consiliency/Code-Index-MCP#218).
+
+    The patterns can take very long on text without a match, such as a table of numbers. So
+    they only see a limited piece of text around each name, and never go back in the second.
+    """
+    flags = re.VERBOSE | re.MULTILINE
+    head = re.compile(rf"{before}\Z", flags)
+    after = after.replace("ANY", _ANY_NAME).replace("VALUE", "(?P<value>=)")
+    tail = re.compile(after.replace(r"\s*", r"\s*+").replace("]+", "]++"), flags)
+    position, seen, line = 0, 0, 1
+    for name in _NAMES.finditer(content):
+        start, end = name.span()
+        if start <= position or name.group().isascii() or not content[start - 1].isspace():
             continue
-        yield match
-        position = match.end()
+        rest = tail.match(content, end, end + _REACH_AFTER)
+        if rest is None:
+            continue
+        text = content[max(position, start - _REACH_BEFORE) : start]
+        reach = _TYPE_TEXT.match(text[::-1])
+        first = head.search(content, start - (reach.end() if reach else 0), start)
+        if first is None:
+            continue
+        end = rest.end()
+        if rest.groupdict().get("value"):
+            end = content.find(";", end) + 1
+            if not end:
+                continue
+        line += content.count("\n", seen, seen := start)
+        groups = {**first.groupdict(), "name": name.group(), **rest.groupdict()}
+        found = _Declaration(content, first.start(), start, end, line, groups)
+        if _uses_a_name(found) or skip(found):
+            position = name.end()
+            continue
+        yield found
+        position = end
+
+
+class _TypeEnds:
+    """Finds the end lines of types, with one pass over the text for all of them."""
+
+    def __init__(self, content: str):
+        self._content = content
+        self._totals: Dict[int, int] = {}  # line -> open braces after it
+        self._lines: Dict[int, List[int]] = {}  # open braces -> lines after which they are open
+        total = 0
+        for number, line in enumerate(content.split("\n"), 1):
+            if "{" in line:
+                total += line.count("{") - line.count("}")
+                self._totals[number] = total
+                self._lines.setdefault(total, []).append(number)
+
+    def find(self, start: int, start_line: int) -> int:
+        """The line of the matching brace or semicolon; ``start_line`` if none is found."""
+        content = self._content
+        brace = content.find("{", start)
+        opening = len(content) if brace < 0 else max(content.rfind("\n", start, brace) + 1, start)
+        semicolon = content.find(";", start, opening)
+        if semicolon >= 0:
+            return start_line + content.count("\n", start, semicolon)
+        if brace < 0:
+            return start_line
+        line = start_line + content.count("\n", start, brace)
+        end = content.find("\n", brace)
+        end = len(content) if end < 0 else end
+        opened = content.count("{", opening, end) - content.count("}", opening, end)
+        if not opened:
+            return line
+        lines = self._lines.get(self._totals[line] - opened, [])
+        later = bisect_right(lines, line)
+        return lines[later] if later < len(lines) else start_line
 
 
 @dataclass
@@ -215,28 +304,34 @@ class TypeAnalyzer:
         types = []
 
         # Enhanced pattern for type declarations including generics
-        type_pattern = r"""
+        before = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|abstract|sealed|partial|readonly|unsafe)\s+)*
             (?P<kind>class|interface|struct|enum|delegate|record)\s+
-            (?P<name>NAME)\s*
+        """
+        after = r"""
+            \s*
             (?P<generics><[^>]+>)?\s*
             (?P<inheritance>:\s*[^{;]+)?\s*
             (?P<constraints>where\s+[^{;]+)?\s*
             [{;]
         """
 
-        matches = list(_declarations(type_pattern, content))
+        matches = list(_declarations(before, after, content))
         # A comment such as ``this class reads: ...`` can cover the head of the type below it.
-        found = {match.start("name") for match in matches}
-        any_type = re.compile(type_pattern.replace("NAME", _ANY_NAME), re.VERBOSE | re.MULTILINE)
+        known = {match.name_start for match in matches}
         for head in _TYPE_HEAD.finditer(content):
-            if head.start("name") not in found and (
-                hidden := any_type.match(content, head.start())
-            ):
-                matches.append(hidden)
+            if head.start("name") not in known:
+                name_line = content.count("\n", 0, head.start("name")) + 1
+                groups = {"kind": head.group().split()[0], "name": head.group("name")}
+                matches.append(
+                    _Declaration(
+                        content, head.start(), head.start("name"), head.end(), name_line, groups
+                    )
+                )
 
+        ends = _TypeEnds(content)
         for match in matches:
-            line_number = content[: match.start()].count("\n") + 1
+            line_number = match.name_line - content.count("\n", match.start, match.name_start)
 
             modifiers = []
             if match.group("modifiers"):
@@ -278,8 +373,8 @@ class TypeAnalyzer:
                 "base_type": base_type,
                 "implemented_interfaces": interfaces,
                 "line": line_number,
-                "end_line": self._find_type_end_line(content, match.start()),
-                "signature": match.group(0).strip(),
+                "end_line": ends.find(match.start, line_number),
+                "signature": match.text,
                 "is_generic": len(generic_params) > 0,
             }
 
@@ -352,44 +447,24 @@ class TypeAnalyzer:
 
         return constraints
 
-    def _find_type_end_line(self, content: str, start_pos: int) -> int:
-        """Find the end line of a type declaration."""
-        # Simple approach: find matching brace or semicolon
-        lines = content[start_pos:].split("\n")
-        brace_count = 0
-        found_opening = False
-
-        for i, line in enumerate(lines):
-            if "{" in line:
-                found_opening = True
-                brace_count += line.count("{")
-                brace_count -= line.count("}")
-            elif ";" in line and not found_opening:
-                return content[:start_pos].count("\n") + i + 1
-
-            if found_opening and brace_count == 0:
-                return content[:start_pos].count("\n") + i + 1
-
-        return content[:start_pos].count("\n") + 1
-
     def _extract_methods(self, content: str) -> List[Dict[str, Any]]:
         """Extract method declarations including async methods."""
         methods = []
 
         # Pattern for method declarations
-        method_pattern = r"""
+        before = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|virtual|override|abstract|sealed|async|extern|unsafe)\s+)*
             (?P<return_type>[\w\[\]<>,\s]+?)\s+
-            (?P<name>NAME)\s*
+        """
+        after = r"""
+            \s*
             (?P<generics><[^>]+>)?\s*
             \((?P<parameters>[^)]*)\)\s*
             (?P<constraints>where\s+[^{;]+)?\s*
             [{;]
         """
 
-        for match in _declarations(method_pattern, content):
-            line_number = _name_line(match)
-
+        for match in _declarations(before, after, content):
             modifiers = []
             if match.group("modifiers"):
                 modifiers = [m.strip() for m in match.group("modifiers").split() if m.strip()]
@@ -407,6 +482,11 @@ class TypeAnalyzer:
                     match.group("generics"), match.group("constraints")
                 )
 
+            line_number = match.name_line
+            if match.before_name.split() == ["=>"]:
+                # A call in ``int Foo() =>``, new line, ``Foo(1);``. Point to the declaration.
+                line_number -= content.count("\n", match.start, match.name_start)
+
             method_info = {
                 "name": match.group("name"),
                 "return_type": return_type,
@@ -415,7 +495,7 @@ class TypeAnalyzer:
                 "generic_parameters": generic_params,
                 "is_async": is_async,
                 "line": line_number,
-                "signature": match.group(0).strip(),
+                "signature": match.text,
             }
 
             methods.append(method_info)
@@ -502,18 +582,16 @@ class TypeAnalyzer:
         properties = []
 
         # Pattern for property declarations
-        property_pattern = r"""
+        before = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|virtual|override|abstract|sealed)\s+)*
             (?P<type>[\w\[\]<>,\s]+?)\s+
-            (?P<name>NAME)\s*
+        """
+        after = r"""
+            \s*
             (?P<accessors>\{[^}]*\}|=>|;)
         """
 
-        for match in _declarations(property_pattern, content):
-            if _names_a_type(match):
-                continue
-            line_number = _name_line(match)
-
+        for match in _declarations(before, after, content, skip=_names_a_type):
             modifiers = []
             if match.group("modifiers"):
                 modifiers = [m.strip() for m in match.group("modifiers").split() if m.strip()]
@@ -530,8 +608,8 @@ class TypeAnalyzer:
                 "has_getter": has_getter,
                 "has_setter": has_setter,
                 "is_auto_property": is_auto_property,
-                "line": line_number,
-                "signature": match.group(0).strip(),
+                "line": match.name_line,
+                "signature": match.text,
             }
 
             properties.append(property_info)
@@ -543,32 +621,33 @@ class TypeAnalyzer:
         fields = []
 
         # Pattern for field declarations
-        field_pattern = r"""
+        before = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|readonly|const|volatile)\s+)*
             (?P<type>[\w\[\]<>,\s]+?)\s+
-            (?P<names>(?P<name>NAME)(?:\s*,\s*ANY)*)\s*
-            (?P<initializer>=\s*[^;]+)?\s*;
+        """
+        after = r"""
+            (?P<more>(?:\s*,\s*ANY)*)\s*
+            (?:VALUE|;)
         """
 
-        for match in _declarations(field_pattern, content):
-            line_number = _name_line(match)
-
+        for match in _declarations(before, after, content):
             modifiers = []
             if match.group("modifiers"):
                 modifiers = [m.strip() for m in match.group("modifiers").split() if m.strip()]
 
             # Handle multiple field names
-            field_names = [name.strip() for name in match.group("names").split(",")]
+            names = match.group("name") + match.group("more")
+            field_names = [name.strip() for name in names.split(",")]
 
             for field_name in field_names:
-                if field_name.isascii() != match["name"].isascii():
+                if field_name.isascii() != match.group("name").isascii():
                     continue  # The other search finds it.
                 field_info = {
                     "name": field_name,
                     "type": match.group("type").strip(),
                     "modifiers": modifiers,
-                    "has_initializer": match.group("initializer") is not None,
-                    "line": line_number,
+                    "has_initializer": bool(match.group("value")),
+                    "line": match.name_line,
                     "signature": f"{' '.join(modifiers)} {match.group('type').strip()} {field_name};",
                 }
 
@@ -581,17 +660,17 @@ class TypeAnalyzer:
         events = []
 
         # Pattern for event declarations
-        event_pattern = r"""
+        before = r"""
             (?P<modifiers>(?:public|private|protected|internal|static|virtual|override|abstract|sealed)\s+)*
             event\s+
             (?P<type>[\w\[\]<>,\s]+?)\s+
-            (?P<name>NAME)\s*
+        """
+        after = r"""
+            \s*
             (?P<accessors>\{[^}]*\}|;)
         """
 
-        for match in _declarations(event_pattern, content):
-            line_number = _name_line(match)
-
+        for match in _declarations(before, after, content):
             modifiers = []
             if match.group("modifiers"):
                 modifiers = [m.strip() for m in match.group("modifiers").split() if m.strip()]
@@ -601,8 +680,8 @@ class TypeAnalyzer:
                 "type": match.group("type").strip(),
                 "modifiers": modifiers,
                 "has_accessors": "{" in match.group("accessors"),
-                "line": line_number,
-                "signature": match.group(0).strip(),
+                "line": match.name_line,
+                "signature": match.text,
             }
 
             events.append(event_info)

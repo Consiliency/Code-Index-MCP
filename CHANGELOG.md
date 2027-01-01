@@ -511,7 +511,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     stay until the file changes or the index is fully rebuilt.
   - Kotlin: a name such as `計算する` is stored whole, not as `する`. The Kotlin
     grammar knows no Chinese characters and no Korean syllables, so a function or
-    type whose name has no other letters is still missing.
+    type whose name has no other letters is still missing. With such
+    characters in the name, most extension functions (`fun String.計算する()`) and
+    `suspend` functions outside a class are missing too.
   - C#: a type, method, property, field or event such as `Größe` or `Öffnen` is
     found in the same forms of declaration as one with an English name. A form
     that is not recognized yet, such as an expression-bodied method, is still

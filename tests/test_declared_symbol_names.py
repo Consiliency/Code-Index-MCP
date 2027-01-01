@@ -7,6 +7,7 @@ import importlib.util
 import json
 import sqlite3
 import subprocess
+import sys
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -563,11 +564,18 @@ def test_a_csharp_type_is_no_property(keyword, name):
     assert _csharp(source) == [("A", "class", 1)]
 
 
+@pytest.mark.parametrize("name", ["Foo", "Größe"])
+def test_a_base_type_on_its_own_line_is_no_csharp_property(name):
+    assert _csharp(f"class A\n    :\n    {name}\n{{\n}}\n") == [("A", "class", 1)]
+
+
+@pytest.mark.parametrize("other", ["Text", "Größe"])
 @pytest.mark.parametrize("name", ["Parser", "Prüfer"])
-def test_a_csharp_type_below_a_comment_about_it_is_found(name):
+def test_a_csharp_type_below_a_comment_about_it_is_found(name, other):
     """``class that reads: ...`` looks like a type with base types, up to the next brace."""
     source = (
-        f"// A class that\n// parses class Text: some words\npublic sealed class {name}\n{{\n}}\n"
+        f"// A class that\n// parses class {other}: some words\n"
+        f"public sealed class {name}\n{{\n}}\n"
     )
     assert (name, "class", 3) in _csharp(source)
     assert (name, "property") not in {found[:2] for found in _csharp(source)}
@@ -622,6 +630,80 @@ class Plain {
     assert not {name for name, kind, _line in found if kind == "property"} & {"Größe", "Läden"}
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "var a = b as Größe;",
+        "await Größe();",
+        "goto case Größe;",
+        "else Größe();",
+        "goto Größe;",
+        "var a = b is Größe;",
+        "namespace Größe {\n}",
+        "var a = new Größe();",
+        "var a = b is not Größe;",
+        "public static explicit operator Größe(int a) {\n}",
+        "return Größe();",
+        "throw Größe();",
+        "using Größe;",
+        "Größe();",
+        "Größe = 1;",
+    ],
+)
+def test_a_use_of_a_csharp_name_with_other_letters_is_no_symbol(statement):
+    assert "Größe" not in {name for name, _kind, _line in _csharp(f"{{\n    {statement}\n}}\n")}
+
+
+def test_csharp_names_with_other_letters_are_stored_once_after_any_type():
+    source = (
+        "{\n    int größte, smallest;\n    int?   Größe;\n    int*   Länge;\n    @new Höhe;\n}\n"
+    )
+    fields = [(name, line) for name, kind, line in _csharp(source) if kind == "field"]
+    assert sorted(fields) == [
+        ("Größe", 3),
+        ("Höhe", 5),
+        ("Länge", 4),
+        ("größte", 2),
+        ("smallest", 2),
+    ]
+
+
+def test_a_csharp_name_with_other_letters_hides_or_repeats_no_other_one():
+    source = "class Größe { public int Länge { get; } int ä, ö;\n    int Höhe => ä; }\n"
+    found = [(name, kind) for name, kind, _line in _csharp(source)]
+    assert [name for name, kind in found if kind == "property"].count("Länge") == 1
+    assert ("ä", "property") not in found
+    assert found.count(("ö", "field")) == 1
+
+
+def test_a_csharp_overload_that_calls_another_has_its_own_line():
+    assert _csharp("{\n    int Size(int a) =>\n        Size(a, 1);\n}\n") == [("Size", "method", 2)]
+    assert _csharp("// ==> text\nint Size(int a) {\n}\n") == [("Size", "method", 2)]
+
+
+def test_other_letters_do_not_make_the_csharp_search_endless():
+    """The sandbox stops a plugin after 30 seconds of work, and no index is built then.
+
+    This takes about a second. It is a process of its own, because that can be stopped.
+    """
+    code = """if True:
+        from mcp_server.plugins.csharp_plugin import type_analyzer
+
+        def analyze(source):
+            return type_analyzer.TypeAnalyzer().analyze_types(source, "a.cs")
+
+        analyze("enum E {" + ",\\n".join(f"Größe{n}" for n in range(300)) + "}")
+        # The search for English names is slow in a long table. The other one must not be.
+        type_analyzer._declarations = lambda before, after, content, skip=lambda _: False: (
+            type_analyzer._wide_declarations(before, after, content, skip)
+        )
+        numbers = ", ".join(str(n) for n in range(10000))
+        found = analyze("int[] größe = {" + numbers + "}; int Ü; int[] t = {" + numbers + "};")
+        assert [field["name"] for field in found["fields"]] == ["größe", "Ü"], found["fields"]
+    """
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
 def test_a_class_in_a_function_is_found_as_before():
     assert _names("fun run() {\n    class Local\n}\n", "kotlin") == [("run", 1), ("Local", 2)]
 
@@ -673,7 +755,7 @@ def server(tmp_path, monkeypatch):
     monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
     monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
     files = {**PADDING, "m.rs": RUST, "n.swift": SWIFT, "j.kt": KOTLIN, "c.cs": CSHARP}
-    files["only.cs"] = "class Größe : Base\n{\n}\n"
+    files |= {"only.cs": "class Größe : Base\n{\n}\n", "only.kt": "class 計算する\n"}
     yield from _server(tmp_path, files)
 
 
@@ -746,7 +828,7 @@ def test_old_index_says_so_and_the_next_sync_repairs_only_those_files(server, mo
 def test_index_of_part_1_gets_the_csharp_and_kotlin_names_it_lacks(server, monkeypatch):
     """Its Rust, Swift and Kotlin rows have the first key, its C# rows have none."""
     assert server.sync().action == "full_index"
-    paths = ("m.rs", "n.swift", "j.kt", "c.cs", "only.cs")
+    paths = ("m.rs", "n.swift", "j.kt", "only.kt", "c.cs", "only.cs")
     declared = {path: server.symbols(path) for path in paths}
     with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
         conn.execute("UPDATE files SET metadata = replace(metadata, '\"whole_names\"', '\"x\"')")
@@ -754,12 +836,12 @@ def test_index_of_part_1_gets_the_csharp_and_kotlin_names_it_lacks(server, monke
         conn.execute("UPDATE symbols SET name = 'する' WHERE name = '計算する'")
         conn.execute(
             "DELETE FROM symbols WHERE name GLOB '*[^ -~]*' AND file_id IN "
-            "(SELECT id FROM files WHERE language = 'c_sharp')"
+            "(SELECT id FROM files WHERE language = 'c_sharp' OR relative_path = 'only.kt')"
         )
-    assert server.symbols("only.cs") == []
+    assert server.symbols("only.cs") == server.symbols("only.kt") == []
     answer = server.call("symbol_lookup", symbol="Öffnen")
     assert (answer["result"], answer["readiness"]["state"]) == ("not_found", "ready")
-    assert answer["coverage"]["old_name_file_count"] == 3
+    assert answer["coverage"]["old_name_file_count"] == 4
     assert server.manager.recoverable_degraded_languages(server.info()) == {"c_sharp", "kotlin"}
 
     parsed = []
@@ -772,7 +854,7 @@ def test_index_of_part_1_gets_the_csharp_and_kotlin_names_it_lacks(server, monke
     monkeypatch.setattr(SandboxedPlugin, "indexFile", record)
     result = server.sync()
     assert result.action == "incremental_update", result.error
-    assert sorted(parsed) == ["c.cs", "j.kt", "only.cs"]
+    assert sorted(parsed) == ["c.cs", "j.kt", "only.cs", "only.kt"]
     assert result.readiness["coverage"] == {"state": "complete"}
     assert {path: server.symbols(path) for path in declared} == declared
     assert server.sync().action == "up_to_date"
