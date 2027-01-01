@@ -496,19 +496,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - This covers Rust `struct`, `enum`, `union`, `trait`, `type`, `mod`, `const`,
     `static` and `macro_rules!`; Swift `struct`, `class`, `enum`, `actor` and
     `protocol`; Kotlin classes, interfaces, enums, objects and named companion
-    objects; and Swift and Kotlin properties. Local variables are not symbols.
-    Rust functions now have the kind `function`, not `function_item`.
+    objects; and Swift and Kotlin properties, except those in a Swift `protocol`
+    and in a Kotlin constructor (`class C(val x: Int)`). Local variables are not
+    symbols, and neither is a Rust `type` inside an `impl`, a `trait` or a
+    function. Rust functions now have the kind `function`, not `function_item`.
   - A Rust `impl` block and a Swift `extension` have no entry of their own, so
     looking up `Foo` gives the type. Their methods are still found.
   - No language stores a node type as a name any more. A declaration without a
     name has no symbol; its text is still searched. Go `const`, `var` and alias
-    declarations lose such an entry too.
+    declarations lose such an entry too. In an existing index the old Go entries
+    stay until the file changes or the index is fully rebuilt.
   - **When upgrading** an index that an earlier development version built with
     treesitter-chunker 8: it stays in use, but reports `coverage` as `degraded`
-    with `old_name_file_count`. A running server repairs it by itself, or run
-    `mcp-index repository sync`. Only the Rust, Swift and Kotlin files are read
-    again. Their summaries are kept. With semantic search on, they are embedded
-    again. An index of 1.6.0 or older needs one full rebuild in any case, because
+    with `old_name_file_count`, and is not uploaded as an artifact. Run
+    `mcp-index repository sync`. A running server does it by itself, but not after
+    a failed build. Only the Rust, Swift and Kotlin files are read again. Their
+    summaries are kept. With semantic search on, they are embedded again; if the
+    embedding provider fails during this update, all files are embedded again
+    later. An index of 1.6.0 or older needs one full rebuild in any case, because
     of treesitter-chunker 8.
 - **The HTTP server starts with a working `GITHUB_TOKEN`.** The start-up check
   compared fine-grained permission names with the classic scopes that GitHub

@@ -12,11 +12,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from chunker import chunk_text
 
 from mcp_server.core.parse_failures import DECLARED_NAMES_LANGUAGES, files_to_retry
 from mcp_server.dispatcher.dispatcher_enhanced import EnhancedDispatcher
 from mcp_server.gateway import _COVERAGE_HEADER, _note_coverage
 from mcp_server.health.repository_readiness import classify_coverage, coverage_note
+from mcp_server.plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
 from mcp_server.plugins.plugin_factory import PluginFactory
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -45,6 +47,7 @@ pub trait Draw {
 impl Draw for Color {}
 mod inner {
     pub struct Nested;
+    type Near = u8;
 }
 static NAME: u8 = 1;
 macro_rules! shout { () => {} }
@@ -65,7 +68,7 @@ struct Point<T>: Codable {
     func move() { let local = 1 }
 }
 
-enum Color { case red }
+enum Color { case red; static let first = 1 }
 protocol Shape {}
 final class Box<T>: Base {}
 /// An actor that works alone.
@@ -191,10 +194,11 @@ DECLARED = {
             "outline": ("function", 15),
             "inner": ("module", 18),
             "Nested": ("struct", 19),
-            "NAME": ("static", 21),
-            "shout": ("macro", 22),
+            "Near": ("type", 20),
+            "NAME": ("static", 22),
+            "shout": ("macro", 23),
             # A real name that looks like a node type.
-            "enum_item": ("struct", 23),
+            "enum_item": ("struct", 24),
         },
     ),
     "swift": (
@@ -207,6 +211,7 @@ DECLARED = {
             "shared": ("property", 7),
             "move": ("function", 9),
             "Color": ("enum", 12),
+            "first": ("property", 12),
             "Shape": ("protocol", 13),
             "Box": ("class", 14),
             "Bank": ("actor", 16),
@@ -264,6 +269,7 @@ def built(tmp_path_factory):
     with pytest.MonkeyPatch.context() as patch:
         patch.delenv("MCP_PLUGIN_SANDBOX_DISABLE", raising=False)
         patch.setenv("MCP_ENABLE_MULTI_REPO", "false")
+        patch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
         repos, tmp_path = {}, tmp_path_factory.mktemp("declared")
         for language, (name, source, _names) in DECLARED.items():
             repos[language] = build_temp_repo(tmp_path, language, seed_files={name: source})
@@ -323,10 +329,63 @@ def test_node_types_and_locals_are_no_symbols(built, language, symbol):
     assert built(language, symbol)["result"] == "not_found"
 
 
+def _names(source: str, language: str) -> list[tuple[str, int]]:
+    chunks = chunk_text(source, language)
+    named = ChunkerAdapter().named_chunks(source, chunks, language)
+    return [(name, chunk.start_line) for chunk, name, _kind in named]
+
+
+def test_an_alias_does_not_hide_the_type_it_stands_for():
+    source = """\
+impl TryFrom<u32> for Port {
+    type Error = Error;
+    const MAX: u32 = 1;
+}
+trait Source { type Error = Error; }
+fn run() { type Error = Error; }
+pub enum Error { Bad }
+type Alias = Error;
+"""
+    names = [("MAX", 3), ("Source", 5), ("run", 6), ("Error", 7), ("Alias", 8)]
+    assert _names(source, "rust") == names
+
+
+@pytest.mark.parametrize(
+    "language, source, names",
+    [
+        ("rust", "struct\nfn foo() {}\n", []),
+        ("rust", "struct // later\nfn foo() {}\n", []),
+        ("rust", "mod\nfn foo() {}\n", []),
+        ("rust", "struct Foo\nfn run() {}\n", [("Foo", 1), ("run", 2)]),
+        ("rust", "struct Foo<T {}\n", [("Foo", 1)]),
+        ("rust", "struct\nFoo;\n", [("Foo", 1)]),  # Odd, but correct.
+        ("swift", "struct\nfunc foo() {}\n", []),
+        ("swift", "let\nfunc foo() {}\n", []),
+        ("swift", "struct Foo: {\n}\n", [("Foo", 1)]),
+        ("kotlin", "class\nfun foo() {}\n", []),
+        ("kotlin", "class\ndata class Foo(val x: Int)\n", []),
+        ("kotlin", "interface class Foo\n", []),
+        ("kotlin", "class Foo : {\n}\n", [("Foo", 1)]),
+    ],
+)
+def test_unfinished_code_gives_no_wrong_name(language, source, names):
+    assert _names(source, language) == names
+
+
+def test_a_plugin_does_not_define_a_node_type(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "a.rs").write_text("// function_item\nfn hit() {}\n", encoding="utf-8")
+    plugin = GenericTreeSitterPlugin({"code": "rust", "name": "Rust", "extensions": [".rs"]})
+    assert plugin.file_extensions == {".rs"}
+    assert plugin.getDefinition("function_item") is None
+
+
 def _commit(repo: Path) -> None:
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-qm", "change"], cwd=repo, check=True)
 
+
+RECORD = ("grammar_degradation", '{"version": 99}')
 
 #: Enough other files that one change does not rebuild the whole index.
 PADDING = {f"pad{n}.py": f"def pad{n}():\n    return {n}\n" for n in range(8)}
@@ -407,9 +466,22 @@ def test_old_index_says_so_and_the_next_sync_repairs_only_those_files(server, mo
     assert server.sync().action == "up_to_date"
 
 
-def test_old_file_that_is_not_stored_any_more_does_not_ask_for_repairs_forever(server, monkeypatch):
+@pytest.mark.parametrize("state", ["unchanged", "edited", "with imported history"])
+def test_old_file_that_is_not_stored_any_more_does_not_ask_for_repairs_forever(
+    server, monkeypatch, state
+):
     assert server.sync().action == "full_index"
     _make_old(server.info().index_path, "m.rs")
+    if state == "edited":
+        (server.repo / "m.rs").write_text("struct New;\n", encoding="utf-8")
+        _commit(server.repo)
+    if state == "with imported history":  # Such a row is emptied, never deleted.
+        with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
+            conn.execute(
+                "UPDATE code_chunks SET chunk_id = 'history:1', symbol_id = NULL WHERE id = "
+                "(SELECT min(c.id) FROM code_chunks c JOIN files f ON f.id = c.file_id "
+                "WHERE f.relative_path = 'm.rs')"
+            )
     admission = EnhancedDispatcher.index_admission_reason
 
     def refuse(self, repo_id, path, *args, **kwargs):
@@ -420,9 +492,28 @@ def test_old_file_that_is_not_stored_any_more_does_not_ask_for_repairs_forever(s
     monkeypatch.setattr(EnhancedDispatcher, "index_admission_reason", refuse)
     result = server.sync()
     assert result.action == "incremental_update", result.error
+    assert result.files_processed == 1
     assert server.symbols("m.rs") == []
     assert result.readiness["coverage"] == {"state": "complete"}
     assert server.sync().action == "up_to_date"
+
+
+def test_only_live_files_with_symbols_can_have_old_names(tmp_path):
+    store = SQLiteStore(str(tmp_path / "current.db"))
+    repository = store.ensure_repository_row(tmp_path)
+    for name in ("old.rs", "deleted.rs", "empty.rs"):
+        file_id = store.store_file(repository, tmp_path / name, name, language="rust")
+        if name != "empty.rs":
+            store.store_symbol(file_id, "struct_item", "struct_item", 1, 1)
+    store.mark_file_deleted("deleted.rs", repository)
+    assert files_to_retry(store.get_coverage_marker()) == {"old.rs": "rust"}
+
+    # A record that this version cannot read needs a full rebuild, which renews all names.
+    with store._get_connection() as conn:
+        conn.execute("INSERT INTO index_config(config_key, config_value) VALUES (?, ?)", RECORD)
+    assert store.get_coverage_marker() == store.get_grammar_degradation()
+    assert store.get_coverage_marker()["unreadable"]
+    store.close()
 
 
 def test_old_names_arriving_with_an_artifact_are_noticed(tmp_path):

@@ -168,18 +168,18 @@ class IndexArtifactUploader:
 
     @staticmethod
     def _refuse_degraded_generation(db_path: Path) -> None:
-        """Never publish a generation that left languages out (#117) or has files its
-        plugin could not parse (#208).
+        """Never publish a generation that left languages out (#117), has files its
+        plugin could not parse (#208) or has old symbol names (#218).
 
         Another host would hydrate it as complete coverage, and binaries
         older than #117 ignore the marker.
         """
-        from mcp_server.storage.sqlite_store import read_grammar_degradation
+        from mcp_server.storage.sqlite_store import read_coverage_marker
 
         if not db_path.is_file():
             return
         with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
-            marker = read_grammar_degradation(conn)
+            marker = read_coverage_marker(conn)
         if marker:
             languages = ", ".join(sorted(marker.get("languages") or {}))
             if marker.get("files") and not languages:
@@ -187,6 +187,12 @@ class IndexArtifactUploader:
                 raise ValueError(
                     f"Index coverage is degraded (files that could not be parsed: {files}); "
                     "change or exclude them and reindex before publishing an artifact"
+                )
+            if marker.get("old_names") and not languages:
+                raise ValueError(
+                    "Index coverage is degraded (an older version stored wrong symbol names for "
+                    f"{len(marker['old_names'])} Rust, Swift or Kotlin file(s)); run "
+                    "`mcp-index repository sync` before publishing an artifact"
                 )
             languages = languages or "unknown"
             raise ValueError(
