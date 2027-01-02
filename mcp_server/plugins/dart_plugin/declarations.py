@@ -120,8 +120,10 @@ def _with_older_syntax(source: str) -> Tuple[str, List[Tuple[str, str, int]]]:
     types: List[Tuple[str, str, int]] = []
     plain = _without_texts(source)
     for part in _CONSTRUCTOR_PARTS.finditer(plain):
-        new = part.end() if part[0].endswith("factory") else None
-        edits.append((new, new, " new") if new else (part.start(), part.end(), ""))
+        if part[0].endswith("factory"):
+            edits.append((part.end(), part.end(), " new"))
+        else:
+            edits.append((*part.span(), ""))
     line, counted = 1, 0
     header, group, angles, depth = False, None, 0, 0
     for part in _HEADER_PARTS.finditer(plain):
