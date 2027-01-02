@@ -275,7 +275,7 @@ topology, or install-surface support expansion.
 | GraphQL | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic schema/query symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | Haskell | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
 | HTML | GA-supported | Specialized HTML/CSS plugin | Specific parser | Default sandbox module | Core | Medium elements/ids/classes | Optional provider/API key | HTML and CSS share one plugin implementation |
-| Java | beta | Specialized plugin | Specific parser | Default sandbox module | `java` extra required (`uv sync --locked --extra java`, with every other extra in use) | Medium to high | Optional provider/API key | Without the extra (`javalang`) the plugin reports `missing_extra` and does not load |
+| Java | beta | Specialized plugin | Specific parser | Default sandbox module | `java` extra required (`uv sync --locked --extra java`, with every other extra in use) | Medium to high | Optional provider/API key | Without the extra (`javalang`) the plugin reports `missing_extra` and does not load, and a build names the files it leaves out |
 | JavaScript | GA-supported | Specialized plugin | Specific parser | Default sandbox module | Core | High for common JS/JSX patterns | Optional provider/API key | Framework-specific semantics are best effort |
 | JSON | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Low document/data symbols | Optional provider/API key | Treated as structured data, not executable code |
 | Julia | disabled-by-default | Generic Tree-sitter registry path | Registry grammar | Reported as `unsupported` in default sandbox mode | Core | Basic structural symbols | Optional provider/API key | Available only when sandbox is explicitly disabled |
@@ -434,9 +434,14 @@ tiers above are unchanged by the upgrade.
     single-file) `reindex` through the MCP tool or the gateway, the watcher
     and the stdio background index fail such files with
     `grammar_unavailable`, as before.
-  - *Prefetched hosts.* With every grammar loadable no language is left out.
-    An unsafe libs directory whose grammars all load is complete coverage too;
-    `get_status` reports it as `libs_dir_unsafe`.
+  - *Missing extras.* Java files without the `java` extra are handled like files
+    of a missing grammar (Consiliency/Code-Index-MCP#233): a build leaves them
+    out, names some of them and counts all. `coverage` then also has
+    `missing_extras` (`["javalang"]`). The next sync or poll after the extra is
+    installed indexes them, without a new commit.
+  - *Prefetched hosts.* With every grammar loadable and the `java` extra
+    installed no language is left out. An unsafe libs directory whose grammars all
+    load is complete coverage too; `get_status` reports it as `libs_dir_unsafe`.
   - `get_status` reports a `grammars` block with `state` (`ready`,
     `grammar_unavailable`, or `libs_dir_unsafe`), the missing grammars, the
     affected language codes, libs-directory problems and the remediation, and

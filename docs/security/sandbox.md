@@ -98,8 +98,8 @@ worker module remain unsupported in default mode. Known dependency failures
 include language, required extras and remediation metadata. For example,
 Java analysis requires `uv sync --locked --extra java`, with every other
 extra you use (`uv sync` removes the others), or
-`pip install 'index-it-mcp[java]'` without a checkout; C# accepts
-`c_sharp` and `csharp`.
+`pip install 'index-it-mcp[java]'` without a checkout; without it a sync
+leaves the Java files out and says so. C# accepts `c_sharp` and `csharp`.
 
 See the [P18 upgrade notes](../operations/p18-upgrade.md) for historical
 default-on migration steps; the current capability limits above are authoritative.

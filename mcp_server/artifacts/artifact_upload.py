@@ -195,10 +195,13 @@ class IndexArtifactUploader:
                     "`mcp-index repository status` says what to do before publishing an artifact"
                 )
             languages = languages or "unknown"
+            from mcp_server.plugins.plugin_factory import PluginFactory
+
+            missing = {name for entry in marker["languages"].values() for name in entry["grammars"]}
             raise ValueError(
-                "Index coverage is degraded (left out because their tree-sitter grammars "
-                f"were unavailable: {languages}); run `mcp-index grammars prefetch` and "
-                "reindex before publishing an artifact"
+                "Index coverage is degraded (left out because their tree-sitter grammars or "
+                f"extras were unavailable: {languages}). {PluginFactory.missing_advice(missing)} "
+                "Then reindex before publishing an artifact"
             )
 
     @staticmethod

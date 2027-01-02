@@ -79,7 +79,7 @@ uv sync --locked
 
 **Solution**: Call the `list_plugins` MCP tool and read `state` and `remediation` in
 `plugin_availability`:
-- `missing_extra`: Java needs `uv sync --locked --extra java`; also name every other extra you use, because `uv sync` removes the others
+- `missing_extra`: Java needs `uv sync --locked --extra java`; also name every other extra you use, because `uv sync` removes the others. The next `mcp-index repository sync` then indexes the files
 - `unsupported`: the default plugin sandbox has no module for this language; see `docs/SUPPORT_MATRIX.md`
 
 ### Tree-sitter Language Not Installed

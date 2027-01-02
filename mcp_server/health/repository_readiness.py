@@ -405,7 +405,7 @@ _BUILD_RUNNING = (
 def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) -> dict[str, Any]:
     """Build the readiness ``coverage`` object from a degradation marker.
 
-    ``recoverable`` is true when every left-out language's grammars load now,
+    ``recoverable`` is true when every left-out language can be parsed now,
     so the next sync re-indexes those files. It reads the grammar set the
     process last loaded and never re-reads the cache itself: the ref poller
     and sync do that.
@@ -413,15 +413,19 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
     Files that could not be parsed add ``incomplete_files`` and
     ``incomplete_file_count`` (#208). The list has a limit, and leaves out files
     outside ``MCP_ALLOWED_ROOTS``, like every answer; ``root`` is the checkout.
-    Files with old symbol names add ``old_name_file_count`` (#218).
+    Files with old symbol names add ``old_name_file_count`` (#218). Packages that
+    left-out languages lacked add ``missing_extras`` (#233).
     """
     if not marker:
         return {"state": COVERAGE_COMPLETE}
+    from mcp_server.plugins.plugin_factory import PluginFactory
     from mcp_server.utils import grammar_cache
 
     entries = marker.get("languages") or {}
     languages = sorted(entries)
-    missing = sorted({grammar for entry in entries.values() for grammar in entry["grammars"]})
+    missing, extras = PluginFactory.split_missing(
+        name for entry in entries.values() for name in entry["grammars"]
+    )
     deferred = sum(entry["deferred_files"] for entry in entries.values())
     unreadable = bool(marker.get("unreadable"))
     unparsed = marker.get("files") or []
@@ -441,7 +445,13 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
         remediation = _UNPARSED_REMEDIATION if unparsed else ""
     elif recoverable:
         remediation = (
-            "The missing grammars now load; the next sync or reindex indexes the " "deferred files."
+            f"The missing {'packages' if extras else 'grammars'} now load; the next sync or "
+            "reindex indexes the deferred files."
+        )
+    elif extras:
+        remediation = (
+            "Files in these languages are not indexed and never appear in results. "
+            f"{PluginFactory.missing_advice([*missing, *extras])} The next sync then indexes them."
         )
     else:
         remediation = (
@@ -461,6 +471,8 @@ def coverage_from_marker(marker: Optional[dict], root: Optional[Path] = None) ->
         "recoverable": recoverable,
         "remediation": remediation,
     }
+    if extras:
+        coverage["missing_extras"] = extras
     if unreadable:
         coverage["unreadable"] = True
     if unparsed:
@@ -480,11 +492,17 @@ def coverage_note(coverage: dict[str, Any]) -> str:
     unparsed = coverage.get("incomplete_file_count") or 0
     old_names = coverage.get("old_name_file_count") or 0
     languages = ", ".join(coverage.get("unavailable_languages") or [])
+    extras = ", ".join(coverage.get("missing_extras") or [])
     parts = []
     if languages or not (unparsed or old_names):
+        reason = "their tree-sitter grammars are unavailable"
+        if extras:
+            reason = f"{reason} or " if coverage.get("missing_grammars") else ""
+            reason += f"a package is not installed ({extras})"
+            languages += f" ({coverage.get('deferred_files')} file(s))"
         parts.append(
             f"files in {languages or 'unknown'} are not indexed because "
-            "their tree-sitter grammars are unavailable, so results never include them."
+            f"{reason}, so results never include them."
         )
     if unparsed:
         files = [item["file"] for item in coverage.get("incomplete_files") or []]
