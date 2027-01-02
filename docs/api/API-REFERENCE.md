@@ -61,8 +61,8 @@ X-Index-Coverage: {"state": "degraded", "incomplete_file_count": 1, "incomplete_
 - `incomplete_file_count` and `incomplete_files`: files that could not be parsed.
   Text search finds them, but symbols and semantic results are missing. The count
   is exact; at most 5 are named, and none outside `MCP_ALLOWED_ROOTS`
-- `old_name_file_count`: Rust, Swift, Kotlin, C# and Java files whose symbols an older
-  version may have stored wrongly or not at all. `/symbol` can miss them, or give a wrong
+- `old_name_file_count`: Rust, Swift, Kotlin, C#, Java and Dart files whose symbols an
+  older version may have stored wrongly or not at all. `/symbol` can miss them, or give a wrong
   kind or line, until the next sync
 - `unreadable`: `true` if another version recorded the gaps in an unknown form
 

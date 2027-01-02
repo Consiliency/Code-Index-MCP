@@ -155,7 +155,7 @@ def test_old_index_gets_the_java_names_with_the_next_sync(server, monkeypatch):
     assert answer["result"] == "not_found"
     # Also those without any symbol: the older version stored no enum and no record.
     assert answer["coverage"]["old_name_file_count"] == len(names)
-    assert f"{len(names)} Rust, Swift, Kotlin, C# or Java file(s)" in answer["note"]
+    assert f"{len(names)} Rust, Swift, Kotlin, C#, Java or Dart file(s)" in answer["note"]
     assert server.manager.recoverable_degraded_languages(server.info()) == {"java"}
 
     # Without the extra no build stores Java files, so a repair would only remove them.

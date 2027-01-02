@@ -399,7 +399,7 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
             f"AND language IN ({', '.join('?' for _ in languages)}) "
             "AND instr(COALESCE(metadata, ''), iif(language = 'kotlin', ?, ?)) = 0 "
             # In these languages a file without any symbol can be one whose names were missed.
-            "AND (language IN ('c_sharp', 'csharp', 'java', 'kotlin') "
+            "AND (language IN ('c_sharp', 'csharp', 'dart', 'java', 'kotlin') "
             "OR EXISTS (SELECT 1 FROM symbols WHERE file_id = files.id))",
             (
                 *languages,
@@ -633,17 +633,29 @@ _HAS_SYMBOL_SEPARATOR = "instr(name, '.') + instr(name, '::') > 0"
 _SYMBOL_LEAF = "substr(name, length(rtrim(name, replace(replace(name, '.', ''), ':', ''))) + 1)"
 
 
+#: Kinds whose names are found without the type, or the function, before the last dot.
+_MEMBER_KINDS = {
+    "method",
+    "getter",
+    "setter",
+    "property",
+    "build_method",
+    "lifecycle_method",
+    "constructor",
+    "operator",
+    "local_function",
+}
+
+
 def matches_symbol_name(name: str, kind: str, symbol: str) -> bool:
     """Match literal stored names and supported final-component aliases."""
     if name == symbol:
         return True
     if "." in symbol or "::" in symbol:
         return False
-    return (
-        kind in {"method", "getter", "setter", "property", "build_method", "lifecycle_method"}
-        and "." in name
-        and name.rsplit(".", 1)[1] == symbol
-    ) or ("::" in name and name.rsplit("::", 1)[1] == symbol)
+    return (kind in _MEMBER_KINDS and "." in name and name.rsplit(".", 1)[1] == symbol) or (
+        "::" in name and name.rsplit("::", 1)[1] == symbol
+    )
 
 
 @dataclass(slots=True)

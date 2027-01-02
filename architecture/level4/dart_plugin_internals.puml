@@ -47,7 +47,7 @@ package "mcp_server.plugins.dart_plugin" <<Component>> {
     note right of Plugin #LightGreen
         IMPLEMENTED:
         - Dart source files (.dart)
-        - Regex-based parsing (fallback)
+        - Declarations from the tree-sitter grammar
         - Class extraction with inheritance
         - Method extraction with signatures
         - Function extraction (top-level)
@@ -163,8 +163,8 @@ package "mcp_server.plugins.dart_plugin" <<Component>> {
     ' ========================================
     
     note left of DartFeatures
-        Current implementation uses
-        regex-based parsing as fallback:
+        declarations.py reads the
+        tree-sitter syntax tree:
         - Class patterns with extends/implements
         - Method patterns with return types
         - Function patterns (async/sync)
@@ -182,7 +182,6 @@ package "mcp_server.plugins.dart_plugin" <<Component>> {
     
     note bottom of Plugin #FF6B6B
         NOT IMPLEMENTED:
-        - No tree-sitter Dart grammar (uses regex)
         - No pub.yaml dependency analysis
         - No package resolution
         - No cross-file type inference

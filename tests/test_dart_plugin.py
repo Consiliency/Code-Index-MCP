@@ -903,7 +903,6 @@ void calculateProduct(int a, int b) {
 class TestFlutterSpecificFeatures:
     """Test Flutter-specific features and patterns."""
 
-    @pytest.mark.skip(reason="Plugin does not classify widget/state/build_method symbol kinds")
     def test_widget_hierarchy(self):
         """Test detection of Flutter widget hierarchy."""
         plugin = DartPlugin()
@@ -1110,9 +1109,6 @@ class TestPersistenceIntegration:
 class TestPerformanceAndScalability:
     """Test performance characteristics and scalability."""
 
-    @pytest.mark.skip(
-        reason="Plugin extracts classes+properties but not all methods; 200 vs 300 expected"
-    )
     def test_large_file_handling(self):
         """Test handling of large Dart files."""
         plugin = DartPlugin()
