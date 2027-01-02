@@ -587,7 +587,8 @@ def test_a_loaded_package_that_was_removed_is_missing(tmp_path, monkeypatch):
     "missing, prefetch, extra",
     [(["rust"], True, False), (["javalang"], False, True), (["rust", "javalang"], True, True)],
 )
-def test_advice_names_what_is_missing_and_how_to_get_it(missing, prefetch, extra):
+def test_advice_names_what_is_missing_and_how_to_get_it(missing, prefetch, extra, monkeypatch):
+    no_javalang(monkeypatch)
     advice = plugin_factory.PluginFactory.missing_advice(missing)
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     assert any(need.startswith("javalang") for need in project["optional-dependencies"]["java"])

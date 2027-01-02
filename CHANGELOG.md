@@ -598,7 +598,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Java files is refused, and its previous index stays.
   - Once the extra is installed, the next `mcp-index repository sync` indexes the files,
     without a new commit. A running server does it by itself. If that fails, it tries
-    again after a wait.
+    again after a wait. If it was killed in the middle, run the sync yourself.
   - With `MCP_PLUGIN_SANDBOX_DISABLE=1`, a build failed as soon as a repository had a
     JavaScript, Markdown or plain text file. Now it works, and the files that the sandbox
     also reads get the same symbols, chunks and text as with it, unless a variable such
