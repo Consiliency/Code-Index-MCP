@@ -133,6 +133,10 @@ def exact_bounded_reason(path: Path, root: Path) -> Optional[str]:
     return None
 
 
+#: The language has a plugin, but a package that it needs is not installed.
+PLUGIN_MISSING_EXTRA = f"{PLUGIN_REASON_PREFIX}missing_extra"
+
+
 def plugin_admission_reason(
     path: Path,
     root: Path,

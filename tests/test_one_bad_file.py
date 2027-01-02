@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import sqlite3
@@ -82,6 +83,15 @@ def server(tmp_path, monkeypatch):
         finally:
             handle.dispatcher.shutdown()
             handle.store_registry.shutdown()
+
+
+def no_javalang(patch: pytest.MonkeyPatch) -> None:
+    """Make this process take the ``java`` extra for missing."""
+    find_spec = importlib.util.find_spec
+    patch.setattr(
+        "importlib.util.find_spec",
+        lambda name, *args: None if name == "javalang" else find_spec(name, *args),
+    )
 
 
 def _allow_only(root: Path) -> None:
@@ -549,6 +559,30 @@ def test_repository_commands_name_the_gap(server, monkeypatch):
     assert "coverage" not in status.lower() and "Publish artifacts" in status
     assert "could not be parsed" not in run("sync")
     assert "could not be parsed" not in run("sync", "--all")
+
+
+def test_first_build_names_the_files_of_a_missing_extra(server, monkeypatch, caplog):
+    """They were left out without a word (#233)."""
+    no_javalang(monkeypatch)
+    _commit(server.repo, {"Ledger.java": "class Ledger {}\n"})
+    result = server.sync()
+    assert result.action == "full_index", result.error
+    assert result.readiness["coverage"]["missing_extras"] == ["javalang"]
+    assert "1 in java (Ledger.java)" in caplog.text
+    answer = server.call("symbol_lookup", symbol="Ledger")
+    assert answer["result"] == "not_found"
+    assert "files in java (1 file(s)) are not indexed" in answer["note"]
+    (entry,) = server.call("get_status")["repositories"]
+    assert entry["coverage"]["missing_extras"] == ["javalang"]
+
+
+def test_index_of_only_such_files_is_refused_with_the_advice(server, monkeypatch):
+    no_javalang(monkeypatch)
+    names = {path.name: None for path in server.repo.iterdir() if path.is_file()}
+    _commit(server.repo, {**names, "Ledger.java": "class Ledger {}\n"})
+    result = server.sync()
+    assert result.action == "failed"
+    assert "unavailable: javalang. Install the `java` extra" in result.error
 
 
 def test_old_summaries_and_vectors_of_the_file_are_dropped(runtime, monkeypatch):  # noqa: F811

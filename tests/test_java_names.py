@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import logging
 import sqlite3
 import subprocess
 import sys
@@ -17,7 +18,8 @@ from mcp_server.core.parse_failures import files_to_retry  # noqa: E402
 from mcp_server.plugins.java_plugin.plugin import _declarations  # noqa: E402
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin  # noqa: E402
 from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402
-from tests.test_declared_symbol_names import PADDING, _server  # noqa: E402
+from tests.test_declared_symbol_names import PADDING, _commit, _server  # noqa: E402
+from tests.test_one_bad_file import no_javalang  # noqa: E402
 
 #: ``javalang`` can parse none of the files with a record, and not the one with a module.
 #: The text search took seconds for 50 blanks before a ``;``, and more for each further one.
@@ -265,3 +267,53 @@ def test_the_java_text_search_of_the_analyzers_ends():
         assert JavaImportResolver._extract_class_names(None, source) == ["P", "A"]
     """
     subprocess.run([sys.executable, "-c", code], check=True, timeout=60)
+
+
+def _java_rows(server) -> dict[str, list]:
+    """The symbols of each Java file that is in the index."""
+    with closing(sqlite3.connect(server.info().index_path)) as conn:
+        names = conn.execute("SELECT relative_path FROM files WHERE language = 'java'").fetchall()
+    return {name: server.symbols(name) for (name,) in names}
+
+
+def test_java_leaves_an_index_only_with_a_notice_and_comes_back(server, monkeypatch, caplog):
+    """Without the extra, an unchanged index, a later commit and its return (#233)."""
+    assert server.sync().action == "full_index"
+    before = _java_rows(server)
+    assert set(before) == set(FILES)
+
+    with monkeypatch.context() as patch, caplog.at_level(logging.WARNING):
+        no_javalang(patch)
+        (server.repo / "more.py").write_text("def more(): pass\n", encoding="utf-8")
+        (server.repo / "Blanks.java").write_text("class Blanks { int fresh; }\n", encoding="utf-8")
+        _commit(server.repo)
+        result = server.sync()
+        # The next commit is no full rebuild, and no old answer is left for a changed file.
+        assert result.action == "incremental_update", result.error
+        assert _java_rows(server) == {}
+        coverage = result.readiness["coverage"]
+        assert coverage["missing_extras"] == ["javalang"] and coverage["missing_grammars"] == []
+        assert coverage["deferred_files"] == len(FILES)
+        assert "--extra java" in coverage["remediation"]
+        assert f"{len(FILES)} in java (Blanks.java, " in caplog.text
+        answer = server.call("symbol_lookup", symbol="pick")
+        assert answer["result"] == "not_found" and "javalang" in answer["note"]
+        assert server.sync().action == "up_to_date"
+
+    # The extra alone brings them back, without a commit or a full rebuild.
+    result = server.sync()
+    assert result.action == "incremental_update", result.error
+    assert result.readiness["coverage"] == {"state": "complete"}
+    after = _java_rows(server)
+    assert [name for name, _kind, _line in after.pop("Blanks.java")] == ["Blanks", "fresh"]
+    del before["Blanks.java"]
+    assert after == before
+
+
+def test_an_update_of_another_file_keeps_java_without_the_extra(server, monkeypatch):
+    assert server.sync().action == "full_index"
+    before = _java_rows(server)
+    no_javalang(monkeypatch)
+    answer = server.call("reindex", path=str(server.repo / "pad1.py"))
+    assert answer.get("mutation_performed") is True, answer
+    assert _java_rows(server) == before

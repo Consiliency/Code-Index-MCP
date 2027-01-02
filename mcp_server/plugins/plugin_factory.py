@@ -17,7 +17,18 @@ import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable, Dict, Literal, Optional, Tuple, Type, Union
+from typing import (
+    TYPE_CHECKING,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Optional,
+    Tuple,
+    Type,
+    Union,
+)
 
 from ..plugin_base import construct_plugin
 from ..storage.sqlite_store import SQLiteStore
@@ -64,7 +75,10 @@ REQUIRED_PLUGIN_EXTRAS: Dict[str, Tuple[str, ...]] = {
 }
 
 EXTRA_REMEDIATION: Dict[str, str] = {
-    "java": "Install the Java plugin extra with `uv sync --locked --extra java`.",
+    "java": (
+        "Install the `java` extra: `uv sync --locked --extra java` with every other extra "
+        "you use, or `pip install 'index-it-mcp[java]'`."
+    ),
 }
 
 
@@ -256,6 +270,26 @@ class PluginFactory:
             for extra in REQUIRED_PLUGIN_EXTRAS.get(language, ())
             if importlib.util.find_spec(extra) is None
         )
+
+    @staticmethod
+    def split_missing(names: Iterable[str]) -> Tuple[List[str], List[str]]:
+        """Split what left-out languages lack into grammars and packages of an extra."""
+        extras = {extra for needed in REQUIRED_PLUGIN_EXTRAS.values() for extra in needed}
+        names = set(names)
+        return sorted(names - extras), sorted(names & extras)
+
+    @classmethod
+    def missing_advice(cls, names: Iterable[str]) -> str:
+        """How to get what left-out languages lack."""
+        grammars, extras = cls.split_missing(names)
+        steps = [
+            EXTRA_REMEDIATION[language]
+            for language, needed in REQUIRED_PLUGIN_EXTRAS.items()
+            if set(needed) & set(extras)
+        ]
+        if grammars or not steps:
+            steps.insert(0, "Run `mcp-index grammars prefetch`.")
+        return " ".join(steps)
 
     @classmethod
     def get_plugin_availability(

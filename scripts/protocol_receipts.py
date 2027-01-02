@@ -7771,7 +7771,7 @@ CLAIMS_MATRIX_CORRECTIONS = (
     ),
     (
         b'| `java` extra recommended for static analysis | Medium to high | Optional provider/API key | Import resolution depends on optional `javalang` |',
-        b'| `java` extra required (`uv sync --locked --extra java`, with every other extra in use) | Medium to high | Optional provider/API key | Without the extra (`javalang`) the plugin reports `missing_extra` and does not load |',
+        b'| `java` extra required (`uv sync --locked --extra java`, with every other extra in use) | Medium to high | Optional provider/API key | Without the extra (`javalang`) the plugin reports `missing_extra` and does not load, and a build names the files it leaves out |',
     ),
     (
         b'| Sensitive extensions are indexed only inside allowed local roots |',
@@ -7822,9 +7822,14 @@ CLAIMS_MATRIX_CORRECTIONS = (
         b'    coverage is `complete`, and behaviour is unchanged. An unsafe libs\n'
         b'    directory whose grammars all load is complete coverage too; `get_status`\n'
         b'    reports it as `libs_dir_unsafe`.\n',
-        b'  - *Prefetched hosts.* With every grammar loadable no language is left out.\n'
-        b'    An unsafe libs directory whose grammars all load is complete coverage too;\n'
-        b'    `get_status` reports it as `libs_dir_unsafe`.\n',
+        b'  - *Missing extras.* Java files without the `java` extra are handled like files\n'
+        b'    of a missing grammar (Consiliency/Code-Index-MCP#233): a build leaves them\n'
+        b'    out, names some of them and counts all. `coverage` then also has\n'
+        b'    `missing_extras` (`["javalang"]`). The next sync or poll after the extra is\n'
+        b'    installed indexes them, without a new commit.\n'
+        b'  - *Prefetched hosts.* With every grammar loadable and the `java` extra\n'
+        b'    installed no language is left out. An unsafe libs directory whose grammars all\n'
+        b'    load is complete coverage too; `get_status` reports it as `libs_dir_unsafe`.\n',
     ),
     (
         b'- **Grammar names.** The public language code `c_sharp` is unchanged; the pack\n',

@@ -580,10 +580,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Words in comments, texts and calls are no methods any more.
   - Enum constants, record components and modules are no symbols, as before. Their text
     is searched.
-  - Java still needs the `java` extra. Without it, Java files are not indexed.
+  - Java still needs the `java` extra. Without it, Java files are not indexed; see the
+    next entry.
   - **When upgrading**, run `mcp-index repository sync` with the `java` extra installed.
     It reads the Java files of an older index again, in the same way as the files of the
-    languages in the next entry.
+    languages in the entry after the next one.
+- **Java files no longer leave an index without a notice**
+  (Consiliency/Code-Index-MCP#233).
+  - Without the `java` extra, for example after an `uv sync` that did not name it, the
+    sync after the next commit failed with "Staged source paths or content hashes
+    differ". The one after that removed all Java files without a word, and they stayed
+    away when the extra was back.
+  - Now a build leaves the Java files out and says so, as for a missing grammar: the sync
+    counts them, names up to five and says what to install, and the status and the
+    answers report `coverage` as `degraded` with `missing_extras`. Old Java rows are
+    removed and not kept, because they would soon be out of date. A repository with only
+    Java files is refused, and its previous index stays.
+  - Once the extra is installed, the next `mcp-index repository sync` indexes the files,
+    without a new commit. A running server does it by itself.
+  - **When upgrading**: if an earlier version has already dropped the Java files, install
+    the extra. They come back with the next commit, or at once with
+    `mcp-index repository sync --force-full`.
 - **`symbol_lookup` finds Rust, Swift and Kotlin types by name, and C# names with
   other than English letters** (Consiliency/Code-Index-MCP#218). Most of these
   types were stored under the name of a syntax node, such as `struct_item` or

@@ -1205,8 +1205,12 @@ def _lacks_languages(coverage: Any) -> bool:
         isinstance(coverage, dict)
         and coverage.get("state") == "degraded"
         and bool(
-            coverage.get("unavailable_languages")
-            or not (coverage.get("incomplete_file_count") or coverage.get("old_name_file_count"))
+            coverage.get("missing_grammars")
+            or (coverage.get("unavailable_languages") and not coverage.get("missing_extras"))
+            or not any(
+                coverage.get(key)
+                for key in ("incomplete_file_count", "old_name_file_count", "missing_extras")
+            )
         )
     )
 

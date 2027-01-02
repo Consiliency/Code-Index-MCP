@@ -5029,6 +5029,8 @@ class EnhancedDispatcher:
                 plugin = self._match_plugin(ctx, path)
                 if plugin and hasattr(plugin, "_indexer") and plugin._indexer:
                     plugin._indexer.remove_file(path)
+            except RuntimeError as e:
+                logger.debug("No plugin holds %s: %s", path, type(e).__name__)
             except Exception as e:
                 logger.warning(f"Error removing from plugin index: {type(e).__name__}")
 

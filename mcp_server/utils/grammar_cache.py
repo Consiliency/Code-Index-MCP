@@ -710,12 +710,13 @@ GRAMMAR_COMPLETE = "complete"
 
 @dataclass(frozen=True)
 class GrammarAvailability:
-    """Which registry languages cannot load their grammars, decided once.
+    """Which registry languages cannot be parsed now, decided once.
 
     A staged build takes one snapshot when it starts and defers the listed
     languages for the whole build, so a grammar that arrives mid-build never
     leaves half a language in the generation (Consiliency/Code-Index-MCP#117).
-    ``unavailable`` maps each such language to its missing grammars.
+    ``unavailable`` maps each such language to its missing grammars, and to the
+    missing packages of its extra, such as ``javalang`` (#233).
     """
 
     unavailable: Mapping[str, Tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
@@ -731,8 +732,15 @@ class GrammarAvailability:
         return tuple(self.unavailable.get(language or "", ()))
 
 
+def _missing_to_parse(language: str, available: frozenset) -> Tuple[str, ...]:
+    """What the plugin of ``language`` lacks: grammars, and packages of its extra."""
+    from mcp_server.plugins.plugin_factory import PluginFactory
+
+    return (*_missing_from(language, available), *PluginFactory._missing_required_extras(language))
+
+
 def snapshot_availability(refresh: bool = True) -> GrammarAvailability:
-    """Return the registry languages whose grammars cannot load offline now.
+    """Return the registry languages whose files cannot be parsed offline now.
 
     Reads the cache and libs dir once (re-reading first when ``refresh``).
     Only loadability counts: an unsafe libs dir whose grammars all load is
@@ -743,14 +751,14 @@ def snapshot_availability(refresh: bool = True) -> GrammarAvailability:
     available = _offline_grammar_set(refresh=refresh)
     unavailable = {}
     for language in sorted(LANGUAGE_CONFIGS):
-        missing = _missing_from(language, available)
+        missing = _missing_to_parse(language, available)
         if missing:
-            unavailable[language] = tuple(missing)
+            unavailable[language] = missing
     return GrammarAvailability(MappingProxyType(unavailable))
 
 
 def unavailable_languages(languages: Iterable[str], *, refresh: bool = False) -> dict:
-    """Return ``{language: missing grammars}`` for those that cannot load.
+    """Return ``{language: missing grammars and packages}`` for those that lack any.
 
     Unlike :func:`unavailable_grammar` this does not re-read the cache on a
     miss unless ``refresh``, so status surfaces can call it on every request.
@@ -758,9 +766,9 @@ def unavailable_languages(languages: Iterable[str], *, refresh: bool = False) ->
     available = _offline_grammar_set(refresh=refresh)
     result = {}
     for language in languages:
-        missing = _missing_from(language, available)
+        missing = _missing_to_parse(language, available)
         if missing:
-            result[language] = tuple(missing)
+            result[language] = missing
     return result
 
 

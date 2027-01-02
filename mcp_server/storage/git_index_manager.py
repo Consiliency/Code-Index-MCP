@@ -65,7 +65,7 @@ from ..health.repository_readiness import (
     published_grammar_degradation,
     published_semantic_incomplete,
 )
-from ..indexing.admission import BOUNDED_PATH_POLICY
+from ..indexing.admission import BOUNDED_PATH_POLICY, PLUGIN_MISSING_EXTRA
 from ..indexing.change_detector import ChangeDetector, nul_fields, read_git_inventory
 from ..indexing.lock_registry import (
     begin_semantic_work,
@@ -80,6 +80,7 @@ from ..indexing.lock_registry import (
     unpublished_build,
 )
 from ..plugins.language_registry import get_language_by_extension
+from ..plugins.plugin_factory import PluginFactory
 from ..utils import grammar_cache
 from ..utils.memory_release import release_rebuild_memory
 from .repository_registry import RepositoryRegistry
@@ -573,9 +574,21 @@ class RebuildCancelled(StagedRebuildError):
 
 
 class GrammarUnavailableRebuildError(StagedRebuildError):
-    """Every admitted file was deferred for an unavailable grammar (#117)."""
+    """Every admitted file was deferred for an unavailable grammar or extra (#117)."""
 
     code = grammar_cache.GRAMMAR_UNAVAILABLE
+
+    def __init__(self, marker: Dict[str, Any]) -> None:
+        missing = _left_out_needs(marker["languages"])
+        super().__init__(
+            f"Every admitted file needs something that is unavailable: {', '.join(missing) or 'unknown'}. "
+            f"{PluginFactory.missing_advice(missing)} Then reindex"
+        )
+
+
+def _left_out_needs(languages: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Grammars and packages that the left-out ``languages`` of a marker lack."""
+    return sorted({name for entry in languages.values() for name in entry["grammars"]})
 
 
 #: Code of a refused restore whose artifact does not cover the committed inputs.
@@ -2015,6 +2028,10 @@ class GitAwareIndexManager:
             # The snapshot also contains policy files and unsupported languages.
             # Only keep rows the full walk would still admit on this host.
             is_excluded = build_walker_filter(source_root)
+            # Files of a language whose extra is missing still belong in the index, like
+            # those of a missing grammar: a build leaves the language out and says so, and
+            # an update of other files keeps its rows (#233).
+            published = self._source_paths(stage_store)
             admitted_hashes = {}
             for path, digest in hashes.items():
                 if self._shutdown.is_set():
@@ -2022,8 +2039,19 @@ class GitAwareIndexManager:
                 reason = self._stage_admission_reason(repo_id, source_root, path, is_excluded)
                 if reason == "unreadable":
                     raise StagedRebuildError("Committed input unreadable during admission")
+                if reason == PLUGIN_MISSING_EXTRA and (not scoped or path in published):
+                    reason = None
                 if reason is None:
                     admitted_hashes[path] = digest
+            # For example the sandbox switched on again, or a lower size limit. Nothing else
+            # would name these files.
+            if not scoped and (dropped := sorted(published & (set(hashes) - set(admitted_hashes)))):
+                logger.warning(
+                    "%d file(s) leave the index, because the current settings exclude them "
+                    "or no plugin reads them: %s",
+                    len(dropped),
+                    shown_names(dropped),
+                )
 
             def stored(path: str) -> bool:
                 return path in admitted_hashes
@@ -2218,15 +2246,27 @@ class GitAwareIndexManager:
                 # Languages the previous generation left out whose grammars
                 # load now: index every committed file of them (#117 repair).
                 repaired = self._repairable_languages(stage_store, grammar_availability)
+                # Also unchanged files that became readable, or stopped being so, since
+                # that generation: a full walk would add or drop them too (#233).
+                mismatched = {
+                    path for path in hashes if not deferred(path)
+                } & published.symmetric_difference(admitted_hashes)
+                if added := mismatched - published:
+                    # Not a new file that Git left out of the changes: that is refused below.
+                    listing = self._run_git(
+                        ["ls-tree", "-r", "-z", "--name-only", str(indexed_before)], repo_path
+                    )
+                    mismatched -= added - {os.fsdecode(name) for name in nul_fields(listing.stdout)}
                 # And files that only older parser versions failed on (#208), or
                 # whose symbols an older version may have stored wrongly or not at all (#218).
                 retried = files_to_retry(stage_store.get_coverage_marker())
-                if repaired or retried:
+                if repaired or retried or mismatched:
                     queued = {*admitted.added, *admitted.modified, *admitted.deleted}
                     queued.update(new_path for _old, new_path in admitted.renamed)
                     for path in sorted(hashes):
                         if path in queued or not (
                             path in retried
+                            or path in mismatched
                             or get_language_by_extension(Path(path).suffix.lower()) in repaired
                         ):
                             continue
@@ -2304,10 +2344,7 @@ class GitAwareIndexManager:
                 # Decided from the admitted committed inputs, not from leftover
                 # rows: retained history/document rows must not let a generation
                 # with every source file deferred publish (#117 review).
-                raise GrammarUnavailableRebuildError(
-                    "Every admitted file needs a tree-sitter grammar that is "
-                    "unavailable; run `mcp-index grammars prefetch`, then reindex"
-                )
+                raise GrammarUnavailableRebuildError(degradation)
             # Files their plugin could not parse are published as plain text and
             # listed, unless one plugin has too many of them in the index (#208).
             parse_refusal = stage_store.parse_failure_refusal(first_build=stage_ctx.first_build)
@@ -2409,10 +2446,7 @@ class GitAwareIndexManager:
                 )
             if not self._index_path_has_durable_rows(stage_store, admitted_hashes):
                 if degradation:
-                    raise GrammarUnavailableRebuildError(
-                        "Every admitted file needs a tree-sitter grammar that is "
-                        "unavailable; run `mcp-index grammars prefetch`, then reindex"
-                    )
+                    raise GrammarUnavailableRebuildError(degradation)
                 raise StagedRebuildError("Staged index has no durable rows")
 
             self._rebuild_checkpoint("before_replacement")
@@ -2718,8 +2752,15 @@ class GitAwareIndexManager:
                 )
             }
 
+    @staticmethod
+    def _source_paths(store: SQLiteStore) -> set[str]:
+        """Files whose own text is in the index, not only imported history or documents."""
+        with store._get_connection() as connection:
+            owners = store.source_inventory(connection, verify_ordinary=False)
+        return {owner.relative_path for owner in owners.values() if owner.has_source}
+
     def _grammar_availability(self) -> Optional[grammar_cache.GrammarAvailability]:
-        """Snapshot which languages cannot load their grammars, once per build.
+        """Snapshot which languages cannot be parsed now, once per build.
 
         Returns None, which keeps the fail-closed behaviour, when the check
         itself fails (Consiliency/Code-Index-MCP#117).
@@ -2743,7 +2784,7 @@ class GitAwareIndexManager:
     ) -> Optional[Dict[str, Any]]:
         """Leave degraded languages out of the stage whole and record them.
 
-        Every stored row of a language whose grammar is unavailable (copied
+        Every stored row of a language whose grammar or extra is unavailable (copied
         forward from the previous generation, or chunkless after
         ``prepare_generation``) is removed through ``dispatcher.remove_file``,
         so FTS rows and vectors go too. The marker lists each language with
@@ -2757,11 +2798,13 @@ class GitAwareIndexManager:
         if not candidates and existing is None:
             return None  # complete coverage, nothing to clear
         counts: Dict[str, int] = {}
+        names: Dict[str, List[str]] = {}
         if candidates:
             for path in admitted_hashes:
                 language = get_language_by_extension(Path(path).suffix.lower())
                 if language in candidates:
                     counts[language] = counts.get(language, 0) + 1
+                    names.setdefault(language, []).append(path)
             for language, entry in result.degraded_languages.items():
                 if not counts.get(language) and entry.get("files"):
                     counts[language] = int(entry["files"])
@@ -2798,12 +2841,14 @@ class GitAwareIndexManager:
             store.set_grammar_degradation(connection, marker)
         if marker:
             logger.warning(
-                "Publishing with degraded coverage: %s left out (tree-sitter grammars "
-                "unavailable: %s); run `mcp-index grammars prefetch` to index them",
-                ", ".join(
-                    f"{name} ({entry['deferred_files']} files)" for name, entry in languages.items()
+                "Publishing with degraded coverage: files left out because their plugin lacks "
+                "%s: %s. %s The next sync then indexes them",
+                ", ".join(_left_out_needs(languages)),
+                "; ".join(
+                    f"{entry['deferred_files']} in {name} ({shown_names(names.get(name, ()))})"
+                    for name, entry in languages.items()
                 ),
-                ", ".join(sorted({g for entry in languages.values() for g in entry["grammars"]})),
+                PluginFactory.missing_advice(_left_out_needs(languages)),
             )
         return marker
 
