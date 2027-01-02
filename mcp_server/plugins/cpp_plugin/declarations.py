@@ -48,11 +48,13 @@ _OBJECTIVE_C = re.compile(rb"^ ?@(?:interface|protocol|class|import|end)\b", re.
 _MACROS = re.compile(
     rb"""^[ \t]*(?P<first>[A-Z_][A-Z0-9_]+(?:[ \t]*\([^()\n]*\))?)(?:
         [ \t\r]*$(?=\s*(?!\w+\s*\()[\w\[~])
-        | [ \t]+(?=template\b | ~\w | (?!operator\b)[\w:]+(?:<[^<>;{}()\n]*>)?[ \t]*[*& \t][*& \t]*\w
+        | [ \t]+(?=template\b | ~\w
+            | (?:const[ \t]+)?(?!(?:operator|const|volatile)\b)[\w:]+(?:<[^<>;{}()\n]*>)?
+              [ \t]*[*& \t][*& \t]*\w
             | (?:\w+::)*(?P<owner>\w+)(?:<[^<>;{}()\n]*>)?::~?(?P=owner)[ ]?\()
     )
     | \b(?:class|struct|union)(?P<name>(?:\s+[A-Z_][A-Z0-9_]*(?:\([^()]*\))?){1,4})
-      (?=\s+[A-Za-z_]\w*\s*(?:final\s*)?[:{<])
+      (?=\s+(?!final\b)[A-Za-z_]\w*\s*(?:final\s*)?[:{<])
     | \)(?P<last>(?:\s*\b[A-Z_][A-Z0-9_]+(?:\([^()]*\))?){1,4})(?=\s*[;{])
     | \b(?:auto|bool|char|double|float|int|void)[*& \t]+(?P<call>[A-Z_][A-Z0-9_]+)(?=[ \t]+[\w:~]+[ ]?\()
     | \)\s*(?:noexcept\s*)?(?P<default>=\s*default)(?=\s*;)""",
