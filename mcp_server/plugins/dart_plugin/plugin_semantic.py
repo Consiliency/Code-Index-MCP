@@ -17,6 +17,7 @@ from ...plugin_base import (
 from ...plugin_base_enhanced import PluginWithSemanticSearch
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from .declarations import declarations
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +77,11 @@ class DartPluginSemantic(PluginWithSemanticSearch):
         self._indexer.add_file(str(path), content)
 
         # Store file in SQLite if available
-        file_id = None
         if self._sqlite_store and self._repository_id:
             import hashlib
 
             file_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
-            file_id = self._sqlite_store.store_file(
+            self._sqlite_store.store_file(
                 self._repository_id,
                 str(path),
                 str(path.relative_to(Path.cwd()) if path.is_absolute() else path),
@@ -90,8 +90,7 @@ class DartPluginSemantic(PluginWithSemanticSearch):
                 hash=file_hash,
             )
 
-        # Extract symbols (simplified for now)
-        symbols = self._extract_symbols(content, file_id)
+        symbols = self._extract_symbols(content, path)
 
         # Create semantic embeddings if enabled
         if self._enable_semantic and symbols:
@@ -99,34 +98,19 @@ class DartPluginSemantic(PluginWithSemanticSearch):
 
         return IndexShard(file=str(path), symbols=symbols, language="dart")
 
-    def _extract_symbols(self, content: str, file_id: Optional[int] = None) -> List[Dict]:
+    def _extract_symbols(self, content: str, path: Path) -> List[Dict]:
         """Extract symbols from Dart code."""
-        symbols = []
-        lines = content.split("\n")
-
-        # Basic symbol extraction - override in actual implementation
-        for i, line in enumerate(lines):
-            if "class" in line or "void" in line or "Future" in line or "Stream" in line:
-                stripped = line.strip()
-                if stripped and not stripped.startswith("//"):
-                    # Extract Dart symbols
-                    if "class" in stripped:
-                        parts = stripped.split()
-                        idx = parts.index("class") if "class" in parts else -1
-                        if idx >= 0 and idx + 1 < len(parts):
-                            name = parts[idx + 1].split()[0]
-                            symbols.append(
-                                {
-                                    "symbol": name,
-                                    "kind": "class",
-                                    "signature": stripped,
-                                    "line": i + 1,
-                                    "end_line": i + 1,
-                                    "span": [i + 1, i + 1],
-                                }
-                            )
-
-        return symbols
+        return [
+            {
+                "symbol": found.symbol,
+                "kind": found.symbol_type,
+                "signature": found.signature or "",
+                "line": found.start_line,
+                "end_line": found.end_line,
+                "span": [found.start_line, found.end_line],
+            }
+            for found in declarations(content, str(path))
+        ]
 
     def getDefinition(self, symbol: str) -> SymbolDef | None:
         """Get symbol definition."""

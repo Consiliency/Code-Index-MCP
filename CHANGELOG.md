@@ -538,6 +538,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     broken one, or one that extends an npm package, does no harm. Path mappings
     were not used for the index before, and still are not.
   - `.mts` and `.cts` files are still not indexed.
+- **`symbol_lookup` finds Dart types, functions and members, and a large generated Dart
+  file no longer stops the build** (Consiliency/Code-Index-MCP#232). The names come from
+  the syntax tree and no longer from a text search, whose time grew with the square of
+  the file size.
+  - Found by simple name, with the line of the name: classes with any modifier, mixins,
+    enums, extensions, extension types, typedefs, functions, methods, getters, setters,
+    operators, constructors, fields and top-level variables. `Shape.area` works too.
+    Where a name is used more than once, a top-level one comes before a member.
+  - The unnamed constructor is `Shape.Shape`, and `Shape` gives the class. A named one is
+    found as `square` and `Shape.square`.
+  - Words in comments and texts, calls, keywords and local variables are no symbols any
+    more.
+  - Some kinds changed: `main_function` and `private_function` are `function`, and a
+    class that extends `State` is a `state`, no longer a `widget`. An extension without a
+    name is no symbol. It was called `ExtensionOn` and its type.
+  - Enum constants, the field of an extension type, and the constructor and fields in a
+    Dart 3.13 class header are no symbols. Their text is searched.
+  - **When upgrading**, run `mcp-index repository sync`. It reads the Dart files of an
+    older index again, in the same way as the files of the languages in the next entries.
 - **Java projects are indexed, and Java names are found** (Consiliency/Code-Index-MCP#227).
   Records, switch expressions, text blocks and `module-info.java` stopped a build, and
   so did a comment with many blanks before a `;` in some files. The names now come from
