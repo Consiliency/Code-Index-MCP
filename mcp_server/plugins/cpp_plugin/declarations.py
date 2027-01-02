@@ -6,6 +6,7 @@ The C plugin uses this too: it owns ``.h``, and many of those files are C++.
 from __future__ import annotations
 
 import re
+from codecs import BOM_UTF8
 from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Set, Tuple
 
 from tree_sitter import Node, Parser, Tree
@@ -58,6 +59,9 @@ _MACROS = re.compile(
     re.VERBOSE | re.MULTILINE,
 )
 
+#: ``\w`` knows only ASCII in bytes, and ``größe`` is a name too.
+_LETTERS = bytes(range(128)) + b"x" * 128
+
 _TYPES = {"class_specifier": "class", "struct_specifier": "struct", "union_specifier": "union"}
 #: The nodes that are a name, and those a declarator can have around it.
 _NAMES = (
@@ -86,7 +90,12 @@ def _blank(text: bytes) -> bytes:
 
 
 def _code(content: str) -> bytes:
-    return _NO_CODE.sub(lambda found: _blank(found.group()), content.encode("utf-8"))
+    """The text without comments, texts and directives, in ASCII. All positions stay."""
+    source = content.encode("utf-8")
+    if source.startswith(BOM_UTF8):
+        source = b"   " + source[3:]
+    source = source.translate(_LETTERS)
+    return _NO_CODE.sub(lambda found: _blank(found.group()), source)
 
 
 def is_cpp_header(content: str) -> bool:
@@ -201,9 +210,9 @@ def _function(
     while qualified is not None and qualified.type == "qualified_identifier":
         outer = qualified.child_by_field_name("scope")
         if outer is not None:
-            qualifiers.append(node_text(outer))
+            qualifiers.append(_without_arguments(node_text(outer)))
         qualified = qualified.child_by_field_name("name")
-    owner = _without_arguments(qualifiers[-1]) if qualifiers else scope.owner
+    owner = qualifiers[-1] if qualifiers else scope.owner
     if qualifiers and owner in namespaces:
         owner = None
 
