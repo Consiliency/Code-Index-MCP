@@ -32,6 +32,7 @@ from mcp_server.storage.multi_repo_manager import RepositoryInfo
 from mcp_server.storage.repository_registry import RepositoryRegistry
 from mcp_server.storage.sqlite_store import SQLiteStore
 from mcp_server.storage.store_registry import StoreRegistry
+from mcp_server.watcher.ref_poller import RefPoller
 
 # ---------------------------------------------------------------------------
 # SL-3.1a: should_reindex_for_branch unit tests
@@ -3636,14 +3637,38 @@ def test_repair_after_grammar_arrival_indexes_only_deferred_files(
     assert manager.sync_repository_index(repo_id).action == "up_to_date"
 
 
-def test_no_automatic_repair_while_a_failed_sync_is_pending(degraded_runtime, grammar_availability):
+def test_a_failed_repair_is_not_repeated_on_every_poll(
+    degraded_runtime, grammar_availability, monkeypatch
+):
+    """It is tried again after a wait, so that one failure does not end all repairs (#233)."""
     repo, registry, repo_id, _dispatcher, manager = degraded_runtime
     grammar_availability("rust")
     assert manager.sync_repository_index(repo_id, force_full=True).action == "full_index"
     grammar_availability()
     info = _published_info(registry, repo_id)
-    info.staleness_reason = "partial_index_failure"
+    info.staleness_reason = "index_locked"
     assert manager.recoverable_degraded_languages(info) == set()
+    info.staleness_reason = "partial_index_failure"
+    assert manager.recoverable_degraded_languages(info) == {"rust"}
+
+    tries = []
+    monkeypatch.setattr(registry, "get_repository", lambda _repo_id: info)
+    monkeypatch.setattr(
+        manager,
+        "sync_repository_index",
+        lambda *_args, **_kwargs: tries.append(1)
+        or IndexSyncResult(action="failed", commit="commit"),
+    )
+    poller = RefPoller(registry, manager, _dispatcher, manager.repo_resolver)
+    waits = []
+    for expected in (1, 2, 3):
+        poller._poll_one(info)
+        poller._poll_one(info)
+        assert len(tries) == expected
+        build, failures, due = poller._failed_builds[repo_id]
+        waits.append(due - time.monotonic())
+        poller._failed_builds[repo_id] = (build, failures, time.monotonic())
+    assert 30 < waits[0] < waits[1] < waits[2]
 
 
 # ---------------------------------------------------------------------------
