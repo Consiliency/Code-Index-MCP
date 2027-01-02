@@ -552,8 +552,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     filters by language finds it with `cpp` and no longer with `c`.
   - Nested types, enums and aliases inside classes, unions, operators, fields and methods
     that are only declared are found too.
-  - If a name is only declared in one file and defined in another, the answer is the
-    definition.
+  - If a name is only declared or passed on (`using Foo = ns::Foo;`) in one file and
+    defined in another, the answer is the definition.
   - `void Foo::run() {}` outside the class is now the method `ns::Foo::run`. Earlier
     versions stored the function `ns::run`, and that name is no longer found. `run` and
     `Foo::run` are.
@@ -561,6 +561,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `FOO_NAMESPACE_BEGIN`, no longer hide what follows.
   - Still missing: what the C++ grammar cannot parse, such as some classes with an `#if`
     in the middle of an expression; functions that a C header only declares; C unions.
+    If the grammar loses its place inside a large class, later members are found by their
+    simple name, as functions.
   - C files now need the C++ grammar too. `mcp-index grammars prefetch` gets it. Without
     it, C files are left out and reported as degraded, as with any missing grammar.
   - **When upgrading**, run `mcp-index repository sync`. It reads the C++ files and all

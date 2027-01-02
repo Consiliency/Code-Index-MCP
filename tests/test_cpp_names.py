@@ -106,7 +106,8 @@ FILES = {
     "widget.h": WIDGET,
     "widget.cc": SOURCE,
     "plain.h": PLAIN_C,
-    "a_first.h": "struct Hidden;\nclass Buried;\nclass Later;\nnamespace z { class Later; }\n",
+    "a_first.h": "struct Hidden;\nclass Buried;\nclass Later;\nnamespace z { class Later; }\n"
+    "struct Again { using Later = z::Later; typedef struct Hidden Hidden; };\n",
     "z_last.h": "namespace z {\nclass Later { int Buried; };\n}\n",
 }
 

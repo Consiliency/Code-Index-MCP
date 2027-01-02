@@ -12,7 +12,7 @@ The plugin is `Plugin` in `plugin.py`. It parses C++ with the `cpp` grammar from
 - **Files**: `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.h`, `.hh`, `.h++`, `.hxx`, in any letter case. The server sends `.h` files to the C plugin, because C owns `.h` in `language_registry.py`. That plugin takes the names of C++ headers from `declarations.py` too.
 - **Symbol kinds**: `namespace`, `class`, `struct`, `union`, `function`, `method`, `constructor`, `destructor`, `field`, `enum`, `enumerator`, `typedef`, `type_alias`.
 - **Names** (`declarations.py`): qualified with namespace and class (`outer::inner::MyClass`), except namespaces themselves. An unnamed namespace, `extern "C"` and `#if` add nothing to the name. A method defined outside its class is `Foo::bar` with the kind `method`; it is a `function` if `Foo` is a namespace that the same file opens.
-- **Secondary symbols**: declarations without a body, constructors, fields and enumerators have `"secondary": true` in their metadata. `symbol_lookup` prefers other symbols of the same name.
+- **Secondary symbols**: declarations without a body, aliases of a type with the same name, constructors, fields and enumerators have `"secondary": true` in their metadata. `symbol_lookup` prefers other symbols of the same name.
 - **Macros**: words in capitals that the grammar would take for a name or a type (`class FOO_API Foo`, `FOO_NAMESPACE_BEGIN`) are blanked before parsing. Positions stay.
 - **Templates**: keep the kind of the class or function and set `is_template`. `parse_templates` returns them with type `template`.
 - **Base classes**: plain and qualified names appear in the class signature. Template bases (`Base<T>`), access levels and `virtual` are left out.

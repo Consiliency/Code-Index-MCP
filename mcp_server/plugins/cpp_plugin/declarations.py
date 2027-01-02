@@ -281,6 +281,15 @@ def _type(node: Node, scope: _Scope) -> Iterator[Dict[str, Any]]:
     yield _symbol(node, scope.full(name), kind, signature, **more)
 
 
+def _alias(
+    node: Node, name_node: Node, scope: _Scope, kind: str, type_text: str, form: str
+) -> Dict[str, Any]:
+    name = node_text(name_node)
+    # ``typedef struct Foo Foo;`` and ``using Foo = Bar::Foo;`` lead to the type of that name.
+    more = {SECONDARY_KEY: True} if name in re.findall(r"\w+", type_text) else {}
+    return _symbol(node, scope.full(name), kind, form.format(type_text, name), **more)
+
+
 def _members(
     node: Node, scope: _Scope, namespaces: Set[str], variables: bool
 ) -> Iterator[Dict[str, Any]]:
@@ -324,9 +333,8 @@ def declarations(root: Node, *, variables: bool = False) -> List[Dict[str, Any]]
         if kind in ("compound_statement", "initializer_list", "alias_declaration"):
             inside = []
             if kind == "alias_declaration" and name_node is not None:
-                name = node_text(name_node)
-                signature = f"using {name} = {_type_text(type_node)}"
-                found.append(_symbol(node, scope.full(name), "type_alias", signature))
+                text = _type_text(type_node)
+                found.append(_alias(node, name_node, scope, "type_alias", text, "using {1} = {0}"))
         elif kind == "template_declaration":
             parameters = node.child_by_field_name("parameters")
             text = node_text(parameters)[1:-1] if parameters is not None else ""
@@ -350,9 +358,8 @@ def declarations(root: Node, *, variables: bool = False) -> List[Dict[str, Any]]
             for declarator in node.children_by_field_name("declarator"):
                 alias, _ = declared_name(declarator)
                 if alias is not None:
-                    name = node_text(alias)
-                    signature = f"typedef {_type_text(type_node)} {name}"
-                    found.append(_symbol(node, scope.full(name), "typedef", signature))
+                    text = _type_text(type_node)
+                    found.append(_alias(node, alias, scope, "typedef", text, "typedef {0} {1}"))
             inside = [] if type_node is None else [type_node]
             scope = scope._replace(alone=False)
         elif kind in ("declaration", "field_declaration", "function_definition"):
