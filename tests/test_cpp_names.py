@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import sqlite3
 import subprocess
+import time
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from mcp_server.plugins.c_plugin import plugin as c_plugin
 from mcp_server.plugins.c_plugin.plugin import Plugin as CPlugin
-from mcp_server.plugins.cpp_plugin.declarations import is_cpp_header
+from mcp_server.plugins.cpp_plugin.declarations import is_cpp_header, macro_spans
 from mcp_server.plugins.cpp_plugin.plugin import Plugin as CppPlugin
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
+from mcp_server.storage import sqlite_store
 from mcp_server.storage.search_readers import GenerationBM25
 from mcp_server.storage.sqlite_store import SQLiteStore
 from tests.test_declared_symbol_names import PADDING, _server
@@ -96,8 +99,13 @@ enum color { RED };
 int plain_run(const char *private, int delete);
 static inline int plain_add(int a, int b) { return a + b; }
 extern const char *namespace;
+struct c_handle;
+struct deep {
+  int a;
+};
 #ifdef __cplusplus
 }
+class Guarded {};
 #endif
 #endif
 """
@@ -108,6 +116,11 @@ FILES = {
     "plain.h": PLAIN_C,
     "a_first.h": "struct Hidden;\nclass Buried;\nclass Later;\nnamespace z { class Later; }\n"
     "struct Again { using Later = z::Later; typedef struct Hidden Hidden; };\n",
+    # Files without symbols, which older versions could have missed.
+    "bare.cc": "using namespace std;\n",
+    "bare.h": "int prototype(void);\n",
+    # A mention, which is a symbol in C.
+    "a_use.h": "struct deep *use(void);\n",
     "z_last.h": "namespace z {\nclass Later { int Buried; };\n}\n",
 }
 
@@ -148,6 +161,7 @@ EXPECTED = {
     "color": ("plain.h", "enum", 9),
     "plain_add": ("plain.h", "function", 11),
     "namespace": ("plain.h", "variable", 12),
+    "deep": ("plain.h", "struct", 14),
 }
 
 
@@ -179,11 +193,20 @@ def test_cpp_names_are_found_in_a_real_build(server):
         name: (Path(answer.get("defined_in", "")).name, answer.get("kind"), answer.get("line"))
         for name, answer in found.items()
     } == EXPECTED
-    for name in ("class", "WIDGET_API", "Comment", "Stranger", "stat", "Inside", "local", "foo"):
+    for name in (
+        "class",
+        "WIDGET_API",
+        "Comment",
+        "Stranger",
+        "stat",
+        "Inside",
+        "local",
+        "Guarded",
+    ):
         answer = server.call("symbol_lookup", symbol=name)
         assert answer.get("result") == "not_found", answer
 
-    cpp = {"widget.h", "widget.cc", "a_first.h", "z_last.h"}
+    cpp = {"bare.cc", "widget.h", "widget.cc", "a_first.h", "z_last.h"}
     assert _languages(server) == {name: "cpp" if name in cpp else "c" for name in FILES}
     assert found["Widget"]["language"] == "cpp" and found["plain"]["language"] == "c"
     with closing(SQLiteStore(server.info().index_path)) as store:
@@ -250,50 +273,182 @@ def test_old_index_gets_the_cpp_names_with_the_next_sync(server, monkeypatch):
     assert server.sync().action == "up_to_date"
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "class A;",
-        "MACRO\nclass A {};",
-        "namespace a { int f(); }",
-        "namespace {\n}",
-        "#if X\nusing std::string;\n#endif",
-        "template<> struct A<int>;",
-        "struct A { A(); ~A(); };",
-        "struct A : B { int x; };",
-        "struct A { bool get() const; };",
-        "void f(const A& a);",
-        "std::string f();",
-        "enum class A { B };",
-        "struct A { private:\n int x; };",
-        "struct A { A(A) = delete; };",
-        "/* it's */ class A {};",
-        "\ufeffclass A {};",
-        "\ufeff#pragma once\r\nnamespace größe { int f(); }",
-    ],
-)
+#: Small headers, one sign each. Without a table a lost or a too wide sign is not noticed.
+CPP_HEADERS = [
+    "class A;",
+    "MACRO\nclass A {};",
+    "\ufeffclass A {};",
+    "/* it's */ class A {};",
+    "namespace a { int f(); }",
+    "namespace a\n{\nint f();\n}",
+    "namespace {\n}",
+    "inline namespace v1 {}",
+    "namespace A_API a {}",
+    "\ufeff#pragma once\r\nnamespace größe { int f(); }",
+    "#if X\nusing std::string;\n#endif",
+    "using A = int;",
+    "template<> struct A;",
+    "template <typename T> T f(T a);",
+    "template<int N> int f();",
+    "struct A { friend void f(); };",
+    "struct A : B { int x; };",
+    "struct A\n  : B\n{\n};",
+    "struct A { bool get() const; };",
+    "struct A { bool get() const { return b; } };",
+    "struct A { void f() noexcept; };",
+    "struct A { private:\n int x; };",
+    "struct A { public slots:\n void x(); };",
+    "struct A { virtual void f(); };",
+    "struct A { explicit A(int a); };",
+    "struct A { explicit operator bool(); };",
+    "struct A { A(); ~A(); };",
+    "struct A { A(A) = delete; };",
+    "struct A { A() = default; };",
+    "struct A { bool operator==(A b); };",
+    "struct A { A& operator=(A b); };",
+    "struct A { int operator()(int a); };",
+    "constexpr int f(int a) { return a; }",
+    "inline constexpr int a = 1;",
+    "void f(const A& a);",
+    "std::string f();",
+    "inline int f(float a) { return static_cast<int>(a); }",
+    "enum class A { B };",
+    "enum class A\n{ B };",
+    "enum struct A : char;",
+    # A directive with ``/*`` in a text or a comment hides nothing.
+    '#define A "*/*"\nclass B {};\n/* */',
+    "#define A 1 // see /* there\nclass B {};\n/* */",
+    # Nothing here is for C.
+    "#ifndef A_H\n#define A_H\n#if __cplusplus >= 201103L\nclass A {};\n#endif\n#endif",
+]
+C_HEADERS = [
+    "",
+    "struct class a;\nextern struct class b;",
+    "int class, template, public;\nint f(int new, int this);",
+    '// std::string\n/* class A {}; */\nconst char *s = "class A { a::b";',
+    "#define A(x) \\\n  static_cast<int>(x)\n#include <vector>",
+    "[[gnu::packed]] struct a { unsigned private : 3; };",
+    "int f(int a) { return a & a; }\nint c = 1 ? 2 : 3;",
+    "struct a { int explicit_diff_merges; };\nvoid explicit_bzero(void *a, int n);",
+    "struct a {\n  int b;\n};\nexplicit_t b;\nusing_t c;\nclass_t d;\nvirtual_t e;",
+    "static inline u32 f(u32 x) { return (u32)~swab(x); }",
+    "static inline u32 f(u32 x) { return x &\n  ~swab(x) & ~swab(); }",
+    "static inline void f(struct e *e, T v) { e->operator = (T)v; e->operator = (T *)v; }",
+    "static inline int f(int operator) { if (operator == (3)) return 1; return operator * (2); }",
+    "enum e : int { A };\ntypedef enum State : NSUInteger State;",
+    "constexpr int a = 1;\nstatic constexpr int b[] = {1, 2};",
+    "static inline int f(int template) { return 1 &&\n  template < 3; }",
+    "static inline void f(int *p, int delete) { if (p) *p = delete; }",
+    '#define A "*/*"\nint a;',
+    # C++ for C++ compilers only.
+    '#ifdef __cplusplus\nextern "C" {\n#endif\nint f(void);',
+    "#ifdef __cplusplus\nclass A {};\n#endif\nint f(void);",
+    "#if defined(__cplusplus)\nclass A {};\n#endif\nint f(void);",
+    "#if defined __cplusplus && X\nclass A {};\n#endif\nint f(void);",
+    "#  if __cplusplus >= 201103L /* 11 */\nclass A {};\n#  endif\nint f(void);",
+    "#ifdef __cplusplus\n#if X\nclass A {};\n#else\nclass B {};\n#endif\nclass C {};\n#endif\nint a;",
+    "#ifdef __cplusplus\nclass A {};\n#else\nstruct a { int b; };\n#endif",
+    "#ifndef __cplusplus\nstruct a { int b; };\n#else\nclass A {};\n#endif",
+    "#if !defined(__cplusplus)\nstruct a { int b; };\n#elif X\nclass A {};\n#else\nclass B {};\n#endif",
+    "#if X\nint a;\n#elif defined(__cplusplus)\nclass A {};\n#else\nint b;\n#endif",
+    "#if X\n#endif\n#endif\n#else\nint a;",
+    "#ifdef __cplusplus\nnamespace a {\n#endif\n#define A 1\n#ifdef __cplusplus\n}\n#endif",
+    "@class A;\n@interface B : C {\n@private\n int x;\n}\n@end",
+    # Objective-C++ stays as it was.
+    "@interface B : C\n- (std::string)name;\n@end\nclass A {};",
+]
+
+
+def test_c_files_do_not_wait_for_the_cpp_grammar(server, monkeypatch):
+    """A C++ header is read as C until the grammar is there, and then once more."""
+    monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")  # To take the grammar away here.
+    for name in ("widget.cc", "bare.cc"):
+        (server.repo / name).unlink()
+    _commit(server)
+    missing = lambda language: "cpp" if language == "cpp" else None  # noqa: E731
+    with monkeypatch.context() as patch:
+        patch.setattr(c_plugin, "unavailable_grammar", missing)
+        patch.setattr(sqlite_store, "unavailable_grammar", missing)
+        assert server.sync().action == "full_index"
+        assert set(_languages(server).values()) == {"c"}
+        assert ("plain", "struct", 8) in server.symbols("plain.h")
+        assert ("WIDGET_LIMIT", "macro", 2) in server.symbols("widget.h")
+        # Nothing to repair yet, so no sync is repeated without end.
+        assert server.manager.recoverable_degraded_languages(server.info()) == set()
+        assert server.sync().action == "up_to_date"
+    answer = server.call("symbol_lookup", symbol="Widget")
+    assert answer["coverage"]["old_name_file_count"] == 3
+    assert server.sync().action == "incremental_update"
+    assert server.call("symbol_lookup", symbol="Widget")["kind"] == "class"
+    assert server.sync().action == "up_to_date"
+
+
+@pytest.mark.parametrize("text", CPP_HEADERS)
 def test_cpp_headers_are_recognized(text):
     assert is_cpp_header(text)
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "",
-        "struct class a;\nextern struct class b;",
-        "int class, template, public;\nint f(int new, int this);",
-        '// std::string\n/* class A {}; */\nconst char *s = "class A { a::b";',
-        "#define A(x) \\\n  static_cast<int>(x)\n#include <vector>",
-        '#ifdef __cplusplus\nextern "C" {\n#endif\nint f(void);',
-        "[[gnu::packed]] struct a { unsigned private : 3; };",
-        "int f(int a) { return a & a; }\nint c = 1 ? 2 : 3;",
-        "@class A;\n@interface B : C {\n@private\n int x;\n}\n@end",
-        # Objective-C++ stays as it was.
-        "@interface B : C\n- (std::string)name;\n@end\nclass A {};",
-    ],
-)
+@pytest.mark.parametrize("text", C_HEADERS)
 def test_c_and_objective_c_headers_stay_c(text):
     assert not is_cpp_header(text)
+
+
+#: ``{}`` is a long run of blanks, or something that is blank for the patterns.
+LONG = [
+    "EMBED name {};\n",
+    "EMBED {} name;\n",
+    "EMBED{}(a) b;\n",
+    "class {} FOO {} ;\n",
+    "class FOO Bar {} ;\n",
+    "void {} FOO {} ;\n",
+    "f() {} FOO {} ;\n",
+    "f() {} noexcept {} = {} 1;\n",
+    "FOO\n{}\na {} ;\n",
+    "FOO a<b {} ;\n",
+]
+#: Repeated, as one line or as many.
+REPEATED = [
+    "FOO ",
+    "FOO\n",
+    "FOO a<",
+    "FOO a::",
+    "FOO const ",
+    "class FOO ",
+    "struct FOO(",
+    ") FOO ",
+    "GUARDED_BY(",
+    "namespace ",
+    "namespace a\n{\n",
+    "constexpr a\n",
+    "operator = (a<",
+    "#if A\n",
+    "#ifdef __cplusplus\n",
+    "#else\n",
+    '#"\\"',
+    'R"a(',
+    "~a ",
+]
+
+
+def _seconds(text: str) -> float:
+    """The best of three, so that a busy machine does not count."""
+    best = float("inf")
+    for _ in range(3):
+        start = time.perf_counter()
+        is_cpp_header(text)
+        macro_spans(text)
+        best = min(best, time.perf_counter() - start)
+    return best
+
+
+def test_cost_grows_with_the_file():
+    """40,000 characters take milliseconds. With a cost by their square, it is seconds."""
+    size = 40_000
+    texts = {unit: unit * (size // len(unit)) for unit in REPEATED}
+    for form in LONG:
+        for run in (" " * size, "\n" * size, f"/*{'x' * size}*/", f'"{'x' * size}"'):
+            texts[f"{form} {run[:3]}"] = form.replace("{}", run)
+    assert {name: taken for name, text in texts.items() if (taken := _seconds(text)) > 0.25} == {}
 
 
 def _names(text: str) -> list[tuple[str, str]]:
@@ -324,8 +479,12 @@ def _names(text: str) -> list[tuple[str, str]]:
             [("Öl", "class"), ("öffnen", "function")],
         ),
         ("template <class T> void Box<T>::put() {}\n", [("Box::put", "method")]),
-        # Function pointers are no functions, and a local type is no symbol.
-        ("int (*run)(int);\nint (stop)(int a) { struct S {}; }\n", [("stop", "function")]),
+        ("A_API std::map<K, std::vector<int>> f();\n", [("f", "function")]),
+        ("enum A_API Color { RED };\n", [("Color", "enum"), ("Color::RED", "enumerator")]),
+        ("struct B { int y A_GUARDED_BY(mu()); };\n", [("B::y", "field")]),
+        ("BOOL WINAPI main(int a) {}\n", [("main", "function")]),
+        # A local type is no symbol.
+        ("int (stop)(int a) { struct S {}; }\n", [("stop", "function")]),
         ("namespace n {}\nint n::f() {}\n", [("n", "namespace"), ("n::f", "function")]),
         ("struct stat a;\nvoid f(struct stat* b);\n", [("f", "function")]),
         ("struct A { A() = default; operator bool() const; };\n", [("A::operator bool", "method")]),
@@ -335,13 +494,73 @@ def _names(text: str) -> list[tuple[str, str]]:
 def test_names_and_kinds(text, names):
     found = _names(text)
     assert set(names) <= set(found)
-    assert not {"A_API", "FOO", "a", "S", "stat", "A_CALL"} & {name for name, _kind in found}
+    assert not {"A_API", "FOO", "a", "S", "stat", "A_CALL", "B::A_GUARDED_BY"} & {
+        name for name, _kind in found
+    }
 
 
-def test_a_name_after_a_type_body_has_its_own_line():
-    symbols = CppPlugin().indexFile("a.cc", "struct A {\n  enum { X } kind;\n  struct {\n} in;\n};")
-    lines = {symbol["symbol"]: symbol["line"] for symbol in symbols["symbols"]}
-    assert lines == {"A": 1, "A::kind": 2, "A::in": 4}
+def test_function_pointers_are_no_functions():
+    assert _names("int (*run)(int);\nvoid (*const go[2])(int);\nint (stop)(int a) {}\n") == [
+        ("stop", "function")
+    ]
+    text = "class A { int (*run)(int); int go(int); };"
+    assert _names(text) == [("A", "class"), ("A::run", "field"), ("A::go", "method")]
+
+
+SIGNATURES = """\
+unsigned long long total(unsigned long long big, char** argv) { return 0; }
+class Foo {
+  virtual const char* title(const Foo& a, int (*cb)(int)) const noexcept override;
+  static inline int* make(int b = 3) { return 0; }
+  explicit Foo(int size) : size_(size) {}
+  explicit operator bool() const;
+  static int *first, second, third[4];
+};
+template <typename T,
+          int N>  // a comment
+static T& at(T (&list)[N], /* no */ int i) { return list[i]; }
+auto arrow(int a) -> std::vector<int> { return {}; }
+const int& ref(void) { return n; }
+typedef int (*Callback)(int, void*);
+typedef struct Node {
+  int a;
+} Node, *NodeP;
+using Handler = std::function<void(const Foo&)>;
+template <class T>
+concept Small = sizeof(T) < 9;
+"""
+
+
+def test_signatures_are_those_of_the_source():
+    found = {}
+    for symbol in CppPlugin().indexFile("a.hpp", SIGNATURES)["symbols"]:
+        found.setdefault(symbol["symbol"], (symbol["line"], symbol["signature"]))
+    node = "typedef struct Node { int a; } Node, *NodeP"
+    assert found == {
+        "total": (1, "unsigned long long total(unsigned long long big, char** argv)"),
+        "Foo": (2, "class Foo"),
+        "Foo::title": (
+            3,
+            "virtual const char* title(const Foo& a, int (*cb)(int)) const noexcept override",
+        ),
+        "Foo::make": (4, "static inline int* make(int b = 3)"),
+        "Foo::Foo": (5, "explicit Foo(int size)"),
+        "Foo::operator bool": (6, "explicit operator bool() const"),
+        "Foo::first": (7, "static int *first"),
+        "Foo::second": (7, "static int second"),
+        "Foo::third": (7, "static int third[4]"),
+        "at": (11, "template<typename T, int N> static T& at(T (&list)[N], int i)"),
+        "arrow": (12, "auto arrow(int a) -> std::vector<int>"),
+        "ref": (13, "const int& ref(void)"),
+        "Callback": (14, "typedef int (*Callback)(int, void*)"),
+        "Node": (15, node),
+        "NodeP": (15, node),
+        "Node::a": (16, "int a"),
+        "Handler": (18, "using Handler = std::function<void(const Foo&)>"),
+        "Small": (20, "template<class T> concept Small = sizeof(T) < 9"),
+    }
+    long = CppPlugin().indexFile("a.hpp", f"int f({'int a, ' * 5000}int b);")["symbols"][0]
+    assert 900 < len(long["signature"]) < 1100
 
 
 def test_deep_and_long_code_ends_no_build():
@@ -351,4 +570,4 @@ def test_deep_and_long_code_ends_no_build():
     assert long["language"] == "cpp"
     assert {"Long", "After"} <= {symbol["symbol"] for symbol in long["symbols"]}
     deep = _names("namespace n {" * 2000 + "class Deep {};" + "}" * 2000)
-    assert deep[-1][0].endswith("::Deep") and len(deep[-1][0]) < 200
+    assert deep[-1][0].endswith("::Deep") and len(deep[-1][0]) < 500

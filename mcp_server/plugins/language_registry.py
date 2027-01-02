@@ -336,10 +336,8 @@ EXTRA_PLUGIN_GRAMMAR_LANGUAGES = {"tsx": "typescript"}
 #: when it is constructed and parses ``.tsx`` with ``tsx``, so ``.ts`` and
 #: ``.tsx`` files need all three; a missing one must not be papered over by
 #: parsing ``.tsx`` with the TypeScript grammar.
-#: The shared HTML/CSS constructor also loads both of its grammars. The C plugin
-#: reads C++ headers named ``.h`` with ``cpp``.
+#: The shared HTML/CSS constructor also loads both of its grammars.
 PLUGIN_EXTRA_GRAMMARS_BY_LANGUAGE = {
-    "c": ("cpp",),
     "typescript": ("tsx", "javascript"),
     "html": ("css",),
     "css": ("html",),

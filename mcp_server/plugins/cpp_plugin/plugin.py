@@ -36,6 +36,9 @@ from .declarations import declarations, declared_name, parse
 
 logger = logging.getLogger(__name__)
 
+#: Words before the type in a signature.
+_MODIFIERS = {"constexpr", "explicit", "extern", "inline", "mutable", "static", "virtual"}
+
 
 class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
     """C++ language plugin for code intelligence."""
@@ -777,12 +780,12 @@ class Plugin(IPlugin, ICppPlugin, ILanguageAnalyzer):
                 signature = definition.get("signature", "")
                 if definition["kind"] == "function" or definition["kind"] == "method":
                     # For functions, return type is usually at the beginning
-                    parts = signature.split()
+                    parts = [part for part in signature.split() if part not in _MODIFIERS]
                     if parts:
                         return Result.success_result(parts[0])
                 elif definition["kind"] == "field":
                     # For fields, type is usually before the name
-                    parts = signature.split()
+                    parts = [part for part in signature.split() if part not in _MODIFIERS]
                     if len(parts) >= 2:
                         return Result.success_result(parts[0])
 

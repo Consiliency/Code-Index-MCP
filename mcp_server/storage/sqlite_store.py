@@ -30,6 +30,7 @@ from ..core.parse_failures import (
     CHUNK_FAILURE_KEY,
     DECLARED_NAMES_KEY,
     DECLARED_NAMES_LANGUAGES,
+    MISSING_GRAMMAR_KEY,
     PARSE_FAILURE_KEY,
     WHOLE_NAMES_KEY,
     parser_versions,
@@ -46,6 +47,7 @@ from ..indexing.source_metadata import (
     merge_source_metadata,
     normalize_history_issue_record,
 )
+from ..utils.grammar_cache import unavailable_grammar
 from .connection_pool import ConnectionPool
 
 logger = logging.getLogger(__name__)
@@ -395,7 +397,8 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
     ]
     try:
         rows = conn.execute(
-            "SELECT relative_path, language FROM files WHERE COALESCE(is_deleted, 0) = 0 "
+            "SELECT relative_path, language, instr(COALESCE(metadata, ''), ?) "
+            "FROM files WHERE COALESCE(is_deleted, 0) = 0 "
             f"AND language IN ({', '.join('?' for _ in languages)}) "
             "AND (language != 'c' OR relative_path LIKE '%.h') "
             "AND instr(COALESCE(metadata, ''), iif(language = 'kotlin', ?, ?)) = 0 "
@@ -403,6 +406,7 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
             "AND (language IN ('c', 'c_sharp', 'cpp', 'csharp', 'dart', 'java', 'kotlin') "
             "OR EXISTS (SELECT 1 FROM symbols WHERE file_id = files.id))",
             (
+                f'"{MISSING_GRAMMAR_KEY}"',
                 *languages,
                 f'"{WHOLE_NAMES_KEY}": true',
                 f'"{DECLARED_NAMES_KEY}": true',
@@ -412,10 +416,12 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
         if not _is_missing_schema_error(error):
             raise
         rows = []
+    if any(waits for _path, _language, waits in rows) and unavailable_grammar("cpp"):
+        rows = [row for row in rows if not row[2]]  # Another sync would change nothing yet.
     if not rows:
         return marker
     marker = marker or {"version": GRAMMAR_DEGRADATION_VERSION, "languages": {}}
-    return {**marker, "old_names": {str(path): str(language) for path, language in rows}}
+    return {**marker, "old_names": {str(path): str(language) for path, language, _ in rows}}
 
 
 #: ``index_config`` key set when a staged build published complete text while its

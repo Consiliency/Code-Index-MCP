@@ -51,6 +51,10 @@ DECLARED_NAMES_LANGUAGES = (
 #: ``する``. A key of its own, so that a version that knows only the first one is content.
 WHOLE_NAMES_KEY = "whole_names"
 
+#: In a shard and in the ``metadata`` of a file row: the grammar that the C plugin lacked for
+#: a C++ header, which it read as C instead. The row is old as soon as the grammar loads.
+MISSING_GRAMMAR_KEY = "missing_grammar"
+
 #: In the ``metadata`` of a C++ symbol: another one of that name is the better answer. It
 #: only announces something, or is a constructor, a field or an enumerator.
 SECONDARY_KEY = "secondary"

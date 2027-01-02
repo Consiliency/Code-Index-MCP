@@ -45,6 +45,7 @@ from ..core.parse_failures import (
     CHUNK_FAILURE_KEY,
     DECLARED_NAMES_KEY,
     DECLARED_NAMES_LANGUAGES,
+    MISSING_GRAMMAR_KEY,
     PARSE_FAILURE_KEY,
     SECONDARY_KEY,
     WHOLE_NAMES_KEY,
@@ -1291,6 +1292,32 @@ class EnhancedDispatcher:
             row.get("qualified_name") or row["name"],
         )
 
+    def _ranked_definitions(
+        self, rows: Iterable[Dict], symbol: str, *, prefer_non_init: bool = False
+    ) -> List[Dict]:
+        rows = sorted(
+            rows,
+            key=lambda row: self._symbol_definition_rank(
+                row, symbol, prefer_non_init=prefer_non_init
+            ),
+        )
+
+        def one_line_of_c(row: Dict) -> bool:
+            return row.get("language") == "c" and row["line_start"] == row.get("line_end")
+
+        if rows and rows[0]["kind"] in ("enum", "struct") and one_line_of_c(rows[0]):
+            # Often only a mention, such as ``struct foo *next;``: C rows do not tell (#231).
+            for place, row in enumerate(rows):
+                if (
+                    row["name"] == rows[0]["name"]
+                    and row["kind"] in ("class", "enum", "struct", "union")
+                    and not one_line_of_c(row)
+                    and not any(self._symbol_definition_rank(row, symbol)[:2])
+                ):
+                    rows.insert(0, rows.pop(place))
+                    break
+        return rows
+
     @staticmethod
     def _display_symbol(row: Dict, count: int) -> str:
         """Disambiguate repeated leaves while preserving unique bare names."""
@@ -1327,12 +1354,8 @@ class EnhancedDispatcher:
                         for row in ctx.sqlite_store.get_symbol(symbol, include_aliases=True)
                         if may_show(row["file_path"], ctx.workspace_root)
                     ]
-                    row = min(
-                        rows,
-                        key=lambda candidate: self._symbol_definition_rank(candidate, symbol),
-                        default=None,
-                    )
-                    if row:
+                    if rows:
+                        row = self._ranked_definitions(rows, symbol)[0]
                         name, kind = self._display_symbol(row, len(rows)), row["kind"]
                         line, end_line = row["line_start"], row["line_end"]
                         return {
@@ -1821,7 +1844,7 @@ class EnhancedDispatcher:
                 rows = definitions()
             # Keep the existing re-export penalty for unqualified search only.
             bare = "." not in name and "::" not in name
-            rows.sort(key=lambda row: self._symbol_definition_rank(row, name, prefer_non_init=bare))
+            rows = self._ranked_definitions(rows, name, prefer_non_init=bare)
             results = []
             for row in rows[:limit]:
                 file_path = row.get("file_path", "")
@@ -4006,7 +4029,7 @@ class EnhancedDispatcher:
                 if reason := chunking_failure_reason(exc):
                     failures[CHUNK_FAILURE_KEY] = reason
                 shard_chunks = []
-        if language in DECLARED_NAMES_LANGUAGES:
+        if language in DECLARED_NAMES_LANGUAGES and MISSING_GRAMMAR_KEY not in (metadata or {}):
             metadata = {**(metadata or {}), DECLARED_NAMES_KEY: True}
             if language == "kotlin":
                 metadata[WHOLE_NAMES_KEY] = True
