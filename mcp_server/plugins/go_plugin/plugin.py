@@ -163,10 +163,9 @@ class Plugin(PluginWithSemanticSearch):
         for bs in basic_symbols:
             if bs.get("symbol") and bs["symbol"] not in ts_names:
                 ts_symbols.append(bs)
+        # Nothing from the package analysis below: a worker cannot read the folder, and it
+        # would depend on which files came before (#233).
         symbols = ts_symbols
-
-        # Enhance symbols with Go-specific information
-        symbols = self._enhance_symbols(path, content, symbols)
 
         # Store file in SQLite if available
         file_id = None
@@ -215,36 +214,6 @@ class Plugin(PluginWithSemanticSearch):
             self.index_with_embeddings(path, content, symbols)
 
         return IndexShard(file=str(path), symbols=symbols, language=self.lang)
-
-    def _enhance_symbols(self, path: Path, content: str, symbols: List[Dict]) -> List[Dict]:
-        """Enhance symbols with Go-specific information."""
-        enhanced = []
-
-        for symbol in symbols:
-            enhanced_symbol = dict(symbol)
-
-            # Add package information
-            package_info = self.package_analyzer.packages.get(str(path.parent))
-            if package_info:
-                enhanced_symbol["metadata"] = {
-                    "package": package_info.name,
-                    "imports": list(package_info.imports),
-                }
-
-                # Check interface implementations
-                if symbol["kind"] in ["type", "struct"]:
-                    type_name = symbol["symbol"]
-                    if type_name in package_info.types:
-                        type_info = package_info.types[type_name]
-                        interfaces = self.interface_checker.find_interfaces_for_type(
-                            type_info, [package_info]
-                        )
-                        if interfaces:
-                            enhanced_symbol["metadata"]["implements"] = [i.name for i in interfaces]
-
-            enhanced.append(enhanced_symbol)
-
-        return enhanced
 
     def _extract_symbols_basic(self, content: str) -> List[Dict]:
         """Basic symbol extraction for Go without tree-sitter."""

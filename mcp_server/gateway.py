@@ -1696,6 +1696,7 @@ def _note_coverage(response: Optional[Response], readiness: Optional[RepositoryR
         facts = {
             "state": "degraded",
             "unavailable_languages": coverage.get("unavailable_languages"),
+            "missing_extras": coverage.get("missing_extras"),
             "deferred_files": coverage.get("deferred_files"),
             "incomplete_file_count": coverage.get("incomplete_file_count"),
             "incomplete_files": files,

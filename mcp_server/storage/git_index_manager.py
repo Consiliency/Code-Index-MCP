@@ -24,7 +24,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from ..artifacts.commit_artifacts import CommitArtifactManager
 from ..artifacts.semantic_namespace import VECTOR_CREATOR_FILE
@@ -589,6 +589,25 @@ class GrammarUnavailableRebuildError(StagedRebuildError):
 def _left_out_needs(languages: Dict[str, Dict[str, Any]]) -> List[str]:
     """Grammars and packages that the left-out ``languages`` of a marker lack."""
     return sorted({name for entry in languages.values() for name in entry["grammars"]})
+
+
+def _left_out_notice(languages: Dict[str, Dict[str, Any]], admitted: Iterable[str]) -> str:
+    """Which files of the left-out ``languages`` are not in the index, why, and what helps."""
+    paths: Dict[str, List[str]] = {}
+    for path in admitted:
+        paths.setdefault(get_language_by_extension(Path(path).suffix.lower()) or "", []).append(
+            path
+        )
+    needs = _left_out_needs(languages)
+    files = "; ".join(
+        f"{entry['deferred_files']} in {name} ({shown_names(paths.get(name, ()))})"
+        for name, entry in languages.items()
+    )
+    return (
+        "Published with degraded coverage: files left out because their plugin lacks "
+        f"{', '.join(needs)}: {files}. {PluginFactory.missing_advice(needs)} "
+        "The next sync then indexes them"
+    )
 
 
 #: Code of a refused restore whose artifact does not cover the committed inputs.
@@ -2045,13 +2064,7 @@ class GitAwareIndexManager:
                     admitted_hashes[path] = digest
             # For example the sandbox switched on again, or a lower size limit. Nothing else
             # would name these files.
-            if not scoped and (dropped := sorted(published & (set(hashes) - set(admitted_hashes)))):
-                logger.warning(
-                    "%d file(s) leave the index, because the current settings exclude them "
-                    "or no plugin reads them: %s",
-                    len(dropped),
-                    shown_names(dropped),
-                )
+            dropped = sorted(published & (set(hashes) - set(admitted_hashes)))
 
             def stored(path: str) -> bool:
                 return path in admitted_hashes
@@ -2333,7 +2346,9 @@ class GitAwareIndexManager:
                 # A scoped repair inherits the published coverage marker.
                 degradation = stage_store.get_grammar_degradation()
             deferred_languages = set((degradation or {}).get("languages") or ())
+            left_out = ""
             if deferred_languages:
+                left_out = _left_out_notice((degradation or {})["languages"], admitted_hashes)
                 admitted_hashes = {
                     path: digest
                     for path, digest in admitted_hashes.items()
@@ -2491,6 +2506,15 @@ class GitAwareIndexManager:
             repo_info.last_indexed_commit = current_commit
             repo_info.last_indexed_branch = current_branch
             repo_info.staleness_reason = None
+            if left_out and not scoped:
+                logger.warning(left_out)
+            if dropped and not scoped:
+                logger.warning(
+                    "%d file(s) left the index, because the current settings exclude them "
+                    "or no plugin reads them: %s",
+                    len(dropped),
+                    shown_names(dropped),
+                )
             ReadinessClassifier.clear_index_inspection_cache()
             if not quarantine:
                 self._release_superseded_live_handles(repo_id, previous_owner)
@@ -2798,13 +2822,11 @@ class GitAwareIndexManager:
         if not candidates and existing is None:
             return None  # complete coverage, nothing to clear
         counts: Dict[str, int] = {}
-        names: Dict[str, List[str]] = {}
         if candidates:
             for path in admitted_hashes:
                 language = get_language_by_extension(Path(path).suffix.lower())
                 if language in candidates:
                     counts[language] = counts.get(language, 0) + 1
-                    names.setdefault(language, []).append(path)
             for language, entry in result.degraded_languages.items():
                 if not counts.get(language) and entry.get("files"):
                     counts[language] = int(entry["files"])
@@ -2839,17 +2861,6 @@ class GitAwareIndexManager:
             return existing
         with store._get_connection() as connection:
             store.set_grammar_degradation(connection, marker)
-        if marker:
-            logger.warning(
-                "Publishing with degraded coverage: files left out because their plugin lacks "
-                "%s: %s. %s The next sync then indexes them",
-                ", ".join(_left_out_needs(languages)),
-                "; ".join(
-                    f"{entry['deferred_files']} in {name} ({shown_names(names.get(name, ()))})"
-                    for name, entry in languages.items()
-                ),
-                PluginFactory.missing_advice(_left_out_needs(languages)),
-            )
         return marker
 
     @staticmethod
@@ -2871,18 +2882,18 @@ class GitAwareIndexManager:
 
         Cheap when coverage is complete (a cached marker read); re-reads the
         grammar cache only for a degraded generation, so a prefetch after
-        startup is picked up. Empty while a failed sync is pending, so a
-        repair that failed is not retried on every poll (#117). Includes the
-        languages of files that only other parser versions failed on (#208), or
-        whose symbol names are old (#218).
+        startup is picked up. Includes the languages of files that only other
+        parser versions failed on (#208), or whose symbol names are old (#218),
+        but not after a failed build: then the caller waits between its tries.
         """
-        if repo_info is None or getattr(repo_info, "staleness_reason", None):
+        failed = getattr(repo_info, "staleness_reason", None)
+        if repo_info is None or failed not in (None, "", "partial_index_failure"):
             return frozenset()
         index_path = getattr(repo_info, "index_path", None)
         marker = published_grammar_degradation(Path(index_path)) if index_path else None
         if not marker or marker.get("unreadable"):
             return frozenset()
-        retried = frozenset(files_to_retry(marker).values())
+        retried = frozenset() if failed else frozenset(files_to_retry(marker).values())
         languages = list(marker["languages"])
         if not languages:
             return retried

@@ -52,14 +52,9 @@ def test_registry_only_sandbox_languages_are_unsupported(language):
 
 
 def test_missing_optional_dependency_is_machine_readable(monkeypatch):
-    import mcp_server.plugins.plugin_factory as plugin_factory
+    from mcp_server.core import parse_failures
 
-    def fake_find_spec(name: str):
-        if name == "javalang":
-            return None
-        return object()
-
-    monkeypatch.setattr(plugin_factory.importlib.util, "find_spec", fake_find_spec)
+    monkeypatch.setattr(parse_failures, "package_installed", lambda name: name != "javalang")
 
     row = PluginFactory.get_plugin_availability("java", sandbox_enabled=True)
 

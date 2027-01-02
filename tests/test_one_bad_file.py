@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
+import importlib
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import tomllib
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,6 +30,8 @@ from mcp_server.core.parse_failures import (
     parse_failure_reason,
     shown_names,
 )
+from mcp_server.health.repository_readiness import coverage_from_marker
+from mcp_server.plugins import plugin_factory
 from mcp_server.plugins.csharp_plugin.plugin import Plugin as CSharpPlugin
 from mcp_server.plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
 from mcp_server.plugins.language_registry import LANGUAGE_CONFIGS
@@ -37,10 +40,12 @@ from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
 from mcp_server.sandbox.capabilities import CapabilitySet
 from mcp_server.sandbox.supervisor import SandboxCallError, SandboxTimeout
 from mcp_server.security import AuthManager, SecurityConfig, UserRole
+from mcp_server.utils import grammar_cache
 from tests.fixtures.multi_repo import boot_test_server, build_temp_repo
 from tests.test_embedding_provenance import _FakeProvenanceProvider
 from tests.test_v13_data_storage import _build_semantic_fixture, runtime  # noqa: F401
 
+ROOT = Path(__file__).resolve().parents[1]
 NESTED = "\n" + ">" * 2000 + " deep\n"
 #: More good files than any test changes, so that updates stay incremental.
 SEED = {f"pad{n}.py": f"def pad{n}():\n    return {n}\n" for n in range(16)}
@@ -87,10 +92,9 @@ def server(tmp_path, monkeypatch):
 
 def no_javalang(patch: pytest.MonkeyPatch) -> None:
     """Make this process take the ``java`` extra for missing."""
-    find_spec = importlib.util.find_spec
+    installed = parse_failures.package_installed
     patch.setattr(
-        "importlib.util.find_spec",
-        lambda name, *args: None if name == "javalang" else find_spec(name, *args),
+        parse_failures, "package_installed", lambda name: name != "javalang" and installed(name)
     )
 
 
@@ -561,7 +565,41 @@ def test_repository_commands_name_the_gap(server, monkeypatch):
     assert "could not be parsed" not in run("sync", "--all")
 
 
-def test_first_build_names_the_files_of_a_missing_extra(server, monkeypatch, caplog):
+def test_a_loaded_package_that_was_removed_is_missing(tmp_path, monkeypatch):
+    """A server loads ``javalang`` itself, and ``find_spec`` then answers from memory."""
+    package = tmp_path / "loadedextra"
+    monkeypatch.setitem(plugin_factory.REQUIRED_PLUGIN_EXTRAS, "java", (package.name,))
+    monkeypatch.syspath_prepend(tmp_path)
+    monkeypatch.delitem(sys.modules, package.name, raising=False)
+    for _round in range(2):
+        assert plugin_factory.PluginFactory._missing_required_extras("java") == (package.name,)
+        package.mkdir(exist_ok=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        assert plugin_factory.PluginFactory._missing_required_extras("java") == ()
+        importlib.import_module(package.name)
+        # Removing a package can leave its folder behind.
+        (package / "__init__.py").unlink()
+    assert package.name in sys.modules
+    assert grammar_cache.unavailable_languages(["java"]) == {"java": (package.name,)}
+
+
+@pytest.mark.parametrize(
+    "missing, prefetch, extra",
+    [(["rust"], True, False), (["javalang"], False, True), (["rust", "javalang"], True, True)],
+)
+def test_advice_names_what_is_missing_and_how_to_get_it(missing, prefetch, extra):
+    advice = plugin_factory.PluginFactory.missing_advice(missing)
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    assert any(need.startswith("javalang") for need in project["optional-dependencies"]["java"])
+    assert ("`mcp-index grammars prefetch`" in advice) is prefetch
+    assert ("`uv sync --locked --extra java`" in advice) is extra
+    assert (f"`pip install '{project['name']}[java]'`" in advice) is extra
+    marker = {"languages": {"java": {"grammars": missing, "deferred_files": 1}}}
+    assert ("prefetch" in coverage_from_marker(marker)["remediation"]) is prefetch
+    assert ("--extra java" in coverage_from_marker(marker)["remediation"]) is extra
+
+
+def test_first_build_names_the_files_of_a_missing_extra(server, monkeypatch, caplog, tmp_path):
     """They were left out without a word (#233)."""
     no_javalang(monkeypatch)
     _commit(server.repo, {"Ledger.java": "class Ledger {}\n"})
@@ -574,15 +612,23 @@ def test_first_build_names_the_files_of_a_missing_extra(server, monkeypatch, cap
     assert "files in java (1 file(s)) are not indexed" in answer["note"]
     (entry,) = server.call("get_status")["repositories"]
     assert entry["coverage"]["missing_extras"] == ["javalang"]
+    with pytest.raises(ValueError, match=r"unavailable: java\). Install the `java` extra"):
+        IndexArtifactUploader(repo="owner/repo").compress_indexes(
+            tmp_path / "a.tar.gz",
+            repo_path=server.repo,
+            index_path=Path(server.info().index_path),
+        )
 
 
-def test_index_of_only_such_files_is_refused_with_the_advice(server, monkeypatch):
+def test_index_of_only_such_files_is_refused_with_the_advice(server, monkeypatch, caplog):
     no_javalang(monkeypatch)
     names = {path.name: None for path in server.repo.iterdir() if path.is_file()}
     _commit(server.repo, {**names, "Ledger.java": "class Ledger {}\n"})
     result = server.sync()
     assert result.action == "failed"
     assert "unavailable: javalang. Install the `java` extra" in result.error
+    # Nothing was published, so nothing may say so.
+    assert "degraded coverage" not in caplog.text
 
 
 def test_old_summaries_and_vectors_of_the_file_are_dropped(runtime, monkeypatch):  # noqa: F811
@@ -820,7 +866,10 @@ def test_http_header_names_a_missing_grammar_and_stays_short(server, http):
     assert server.sync().action == "full_index"
     marker = {
         "version": 1,
-        "languages": {"rust": {"grammars": ["rust"], "deferred_files": 3}},
+        "languages": {
+            "java": {"grammars": ["javalang"], "deferred_files": 2},
+            "rust": {"grammars": ["rust"], "deferred_files": 1},
+        },
         "files": [
             {"path": f"open/{n}{'\u00e9' * 100}.md", "language": "markdown", "reason": "x"}
             for n in range(40)
@@ -836,7 +885,8 @@ def test_http_header_names_a_missing_grammar_and_stays_short(server, http):
 
     write(marker)
     header = http("/search", q="nothinghere")[1]
-    assert header["unavailable_languages"] == ["rust"] and header["deferred_files"] == 3
+    assert header["unavailable_languages"] == ["java", "rust"] and header["deferred_files"] == 3
+    assert header["missing_extras"] == ["javalang"]
     # So many long names do not fit; the count stays exact.
     assert header["incomplete_file_count"] == 40 and 0 < len(header["incomplete_files"]) < 5
     assert len(json.dumps(header)) <= 2000

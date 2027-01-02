@@ -8,7 +8,6 @@ for efficient full-text search capabilities.
 import functools
 import hashlib
 import heapq
-import importlib.util
 import json
 import logging
 import re
@@ -25,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
 
 from ..config.env_vars import get_index_snapshot_stall_seconds
+from ..core import parse_failures
 from ..core.errors import TransientArtifactError
 from ..core.parse_failures import (
     CHUNK_FAILURE_KEY,
@@ -391,7 +391,7 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
     languages = [
         name
         for name in DECLARED_NAMES_LANGUAGES
-        if name != "java" or importlib.util.find_spec("javalang") is not None
+        if name != "java" or parse_failures.package_installed("javalang")
     ]
     try:
         rows = conn.execute(

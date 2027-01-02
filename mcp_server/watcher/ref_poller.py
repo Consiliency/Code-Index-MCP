@@ -147,16 +147,18 @@ class RefPoller:
 
         last = getattr(repo_info, "last_indexed_commit", None)
         if tip_sha == last:
-            self._failed_builds.pop(repo_id, None)
             if self._coverage_recoverable(repo_info):
-                # Grammars for languages the published generation left out
-                # now load; sync indexes only their files (#117).
-                logger.info("ref_poller: repairing degraded grammar coverage of %s", repo_id)
-                self._git_index_manager.sync_repository_index(
-                    repo_id, expected_registration_id=owner, require_auto_sync=True
-                )
-            else:
-                self._retry_semantics(repo_info, tip_sha)
+                # Languages the published generation left out can be parsed now;
+                # sync indexes only their files (#117). After a failed repair it
+                # is a full rebuild, so that waits like any failed build (#233).
+                if not self._backed_off(repo_info, tip_sha):
+                    logger.info("ref_poller: repairing degraded coverage of %s", repo_id)
+                    self._build(
+                        self._git_index_manager.sync_repository_index, repo_id, owner, tip_sha
+                    )
+                return
+            self._failed_builds.pop(repo_id, None)
+            self._retry_semantics(repo_info, tip_sha)
             return  # nothing changed
 
         if self._backed_off(repo_info, tip_sha):

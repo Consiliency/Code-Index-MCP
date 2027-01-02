@@ -12,6 +12,7 @@ from __future__ import annotations
 import platform
 import re
 import sqlite3
+import sys
 from functools import lru_cache
 from importlib import metadata
 from typing import Any, Dict, Iterable, Mapping, Optional
@@ -181,6 +182,20 @@ def refusal_advice(error: Optional[str]) -> Optional[str]:
         f"The last build stopped because {found.group()}. Change these files or exclude them "
         "with `.mcp-index-ignore`, and commit; `mcp-index repository status` names the first few."
     )
+
+
+def package_installed(name: str) -> bool:
+    """Whether a new process, such as a sandbox worker, can import the package ``name``.
+
+    ``importlib.util.find_spec`` answers from ``sys.modules``, so a server that once
+    loaded a package would call it installed for ever (#233).
+    """
+    for finder in sys.meta_path:
+        find_spec = getattr(finder, "find_spec", None)
+        spec = find_spec(name, None) if find_spec is not None else None
+        if spec is not None:
+            return spec.loader is not None  # An emptied folder is left without a loader.
+    return False
 
 
 @lru_cache(maxsize=1)
