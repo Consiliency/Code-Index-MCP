@@ -13,11 +13,10 @@ The plugin is `Plugin` in `plugin.py`. The declarations come from the Tree-sitte
 - **Names**: a member is `Type.member`, a function inside another one `outermost.inner`, the unnamed constructor of `A` is `A.A`. The part after the last dot is found too. Members of an extension without a name have only their own name.
 - **Widgets**: a class is a `widget` if the type after `extends` ends with `Widget`, and a `state` if it is `State`. `pubspec.yaml` is not consulted.
 - **Not extracted**: enum constants, local variables, extensions without a name, the field of an extension type, and the constructor and fields in a Dart 3.13 class header.
-- **Dart 3.13 headers**: the grammar knows neither `class A extends B;` nor `class const A(final int x) {}`. `_with_older_headers` rewrites them on the same lines before parsing.
+- **Dart 3.13**: the grammar knows neither `class A extends B;` nor `class const A(final int x) {}`, `const new named()` or `factory(int a) => ...`. `_with_older_syntax` rewrites these on the same lines before parsing.
 - **Grammar**: `dart` is one of the required grammars (`mcp-index grammars prefetch`). Without it a build leaves the Dart files out and says so in the coverage.
 - **Lines**: a symbol starts at the line of its name and ends with its declaration.
 - **Imports and exports**: returned in the shard as `imports` and `exports`, not stored.
 - **References**: `findReferences` matches whole words in the files this instance has indexed. If it has indexed none, it scans the current directory.
 - `IPlugin` methods return plain values. The `IDartPlugin` and `ILanguageAnalyzer` methods return `Result`.
 - The constructor reads the matching files under the current directory (except build folders) into its search index, unless `MCP_SKIP_PLUGIN_PREINDEX=true`. The sandbox worker sets that.
-- With `SEMANTIC_SEARCH_ENABLED=true` and the plugin sandbox disabled (`MCP_PLUGIN_SANDBOX_DISABLE=1`), the package loads `plugin_semantic.py` instead. It uses the same declarations.
