@@ -542,8 +542,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `extern "C"` blocks** (Consiliency/Code-Index-MCP#231). `.h` files were always read
   as C, so most classes, methods and templates of a C++ header were missing, and words
   such as `class` or an export macro were stored as names instead. In `.cpp` and `.hpp`
-  files, everything inside an unnamed namespace, an `extern "C"` block or an `#if` block
-  was missing.
+  files, everything inside an unnamed namespace or an `extern "C"` block was missing.
   - A `.h` file is now read as C++ if its own text has C++ that no C header has, outside
     comments, texts and preprocessor lines. Other files do not matter, so a full build
     and a sync give the same answer. C headers and Objective-C headers are read as before,
