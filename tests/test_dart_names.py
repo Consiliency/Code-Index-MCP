@@ -265,6 +265,11 @@ def test_unfinished_and_odd_dart(source, names):
             ["function f", "function g", "class A"],
         ),
         ("f() => '${{1: \"}\"}} class B';\nclass A;\n", ["function f", "class A"]),
+        # Comments nest.
+        (
+            "/* a /* ' */ class Foo */\nvoid f(int a) {}\nclass A;\n",
+            ["function f", "class A"],
+        ),
         ("var a = 'class Foo ';\nclass A {\n  void f( {\n}\n", ["variable a", "class A"]),
         ("var a = '${b;\nclass A;\nvoid f() {}\n", ["variable a", "class A", "function f"]),
         # Keywords that the parser takes for a name in unfinished code.
