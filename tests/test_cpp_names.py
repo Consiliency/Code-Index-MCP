@@ -329,6 +329,12 @@ def test_names_and_kinds(text, names):
     assert not {"A_API", "FOO", "a", "S", "stat", "A_CALL"} & {name for name, _kind in found}
 
 
+def test_a_name_after_a_type_body_has_its_own_line():
+    symbols = CppPlugin().indexFile("a.cc", "struct A {\n  enum { X } kind;\n  struct {\n} in;\n};")
+    lines = {symbol["symbol"]: symbol["line"] for symbol in symbols["symbols"]}
+    assert lines == {"A": 1, "A::kind": 2, "A::in": 4}
+
+
 def test_deep_and_long_code_ends_no_build():
     """A recursive walk fails on these, and the whole file would have no symbols."""
     values = ", ".join(f"v{number}" for number in range(3000))

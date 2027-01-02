@@ -183,6 +183,11 @@ def _type_text(node: Optional[Node]) -> str:
 
 def _symbol(node: Node, name: str, kind: str, signature: str, **more: Any) -> Dict[str, Any]:
     line, end = node.start_point[0] + 1, node.end_point[0] + 1
+    type_node = node.child_by_field_name("type")
+    if type_node is not None and type_node.child_by_field_name("body") is not None:
+        # In ``struct Foo {...} foo;`` the lines of the type are not those of ``foo``.
+        declarator = node.child_by_field_name("declarator")
+        line = declarator.start_point[0] + 1 if declarator is not None else line
     return {
         "symbol": name,
         "kind": kind,
