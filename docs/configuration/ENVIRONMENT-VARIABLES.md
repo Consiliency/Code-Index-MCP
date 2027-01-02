@@ -208,7 +208,7 @@ registry from a file names both on stderr.
 ## Plugin Sandbox, Retention and Logging
 
 ### `MCP_PLUGIN_SANDBOX_DISABLE`
-- **Description**: Opt out of plugin sandboxing (disabled=1 means run unsandboxed)
+- **Description**: Opt out of plugin sandboxing (disabled=1 means run unsandboxed). Plain text and the languages that the support matrix calls disabled by default are then indexed too; other files are stored as with the sandbox. After a change of the setting, the sync after the next commit, or `mcp-index repository sync --force-full`, adds or removes those files
 - **Type**: Boolean (`0`/`1`)
 - **Default**: `0` (sandbox ON)
 - **Example**:

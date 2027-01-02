@@ -65,8 +65,9 @@ class SimpleTextPlugin(IPlugin):
             ".env.development",
         }
 
-    def supports(self, path: Path) -> bool:
+    def supports(self, path: str | Path) -> bool:
         """Check if this plugin supports the given file."""
+        path = Path(path)
         # Check extensions
         if path.suffix.lower() in self.extensions:
             return True
@@ -83,8 +84,9 @@ class SimpleTextPlugin(IPlugin):
 
         return False
 
-    def indexFile(self, path: Path, content: str) -> IndexShard:
+    def indexFile(self, path: str | Path, content: str) -> IndexShard:
         """Index a text file."""
+        path = Path(path)
         logger.info(f"Indexing text file: {path}")
 
         # Create basic shard as a dict (expected by dispatcher)

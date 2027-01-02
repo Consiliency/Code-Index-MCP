@@ -585,8 +585,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **When upgrading**, run `mcp-index repository sync` with the `java` extra installed.
     It reads the Java files of an older index again, in the same way as the files of the
     languages in the entry after the next one.
-- **Java files no longer leave an index without a notice**
-  (Consiliency/Code-Index-MCP#233).
+- **Java files no longer leave an index without a notice, and builds work with the
+  sandbox switched off** (Consiliency/Code-Index-MCP#233).
   - Without the `java` extra, for example after an `uv sync` that did not name it, the
     sync after the next commit failed with "Staged source paths or content hashes
     differ". The one after that removed all Java files without a word, and they stayed
@@ -598,6 +598,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     Java files is refused, and its previous index stays.
   - Once the extra is installed, the next `mcp-index repository sync` indexes the files,
     without a new commit. A running server does it by itself.
+  - With `MCP_PLUGIN_SANDBOX_DISABLE=1`, a build failed as soon as a repository had a
+    JavaScript, Markdown or plain text file. Now it works, and the files that the sandbox
+    also reads get the same symbols, chunks and text as with it. This holds with
+    `SEMANTIC_SEARCH_ENABLED=true` too, which had replaced some plugins by simpler ones.
+    A plugin that does not load now stops the build instead of being replaced.
+  - Plain text and 31 more languages are indexed only without the sandbox, as before. When
+    you switch it on again, the sync after the next commit removes these files and names
+    some of them; before, it failed.
   - **When upgrading**: if an earlier version has already dropped the Java files, install
     the extra. They come back with the next commit, or at once with
     `mcp-index repository sync --force-full`.

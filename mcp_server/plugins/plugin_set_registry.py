@@ -13,8 +13,19 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import is_dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Dict, List, Optional, Protocol, Tuple, runtime_checkable
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    List,
+    Optional,
+    Protocol,
+    Tuple,
+    cast,
+    runtime_checkable,
+)
 
 if TYPE_CHECKING:
     from mcp_server.core.repo_context import RepoContext
@@ -123,7 +134,9 @@ class PluginSetRegistry:
         try:
             bind = getattr(plugin, "bind", None)
             if callable(bind):
-                bind(ctx)
+                # As in a sandbox worker: a plugin that writes to the store itself adds
+                # rows under other paths than the dispatcher, which owns all writes (#233).
+                bind(replace(ctx, sqlite_store=cast(Any, None)) if is_dataclass(ctx) else ctx)
             try:
                 supported = plugin.supports(str(path))
             except PluginBackpressureError:
