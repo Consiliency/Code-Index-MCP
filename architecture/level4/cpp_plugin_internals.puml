@@ -19,8 +19,6 @@ package "mcp_server.plugins.cpp_plugin" <<Component>> {
         -_indexer: FuzzyIndexer
         -_sqlite_store: Optional[SQLiteStore]
         -_repository_id: Optional[int]
-        -_current_file: Optional[Path]
-        -_namespace_stack: List[str]
         -_symbol_cache: Dict[str, List[SymbolDef]]
         --
         +__init__(sqlite_store: Optional[SQLiteStore] = None)
@@ -31,19 +29,13 @@ package "mcp_server.plugins.cpp_plugin" <<Component>> {
         +search(query: str, opts: SearchOpts | None) -> Iterable[SearchResult]
         +get_indexed_count() -> int
         -_preindex() -> None
-        -_extract_symbols(node: Node, content: str, symbols: List[Dict], file_id: Optional[int])
-        -_extract_class_members(node: Node, content: str, symbols: List[Dict], file_id: Optional[int])
-        -_get_qualified_name(name: str) -> str
-        -_extract_function_name(declarator: Node, content: str) -> Optional[str]
-        -_extract_parameters(declarator: Node, content: str) -> str
-        -_extract_return_type(node: Node, content: str) -> str
-        -_extract_base_classes(node: Node, content: str) -> List[str]
-        -_has_template_parameters(node: Node, content: str) -> bool
-        -_extract_template_parameters(node: Node, content: str) -> str
-        -_is_const_method(declarator: Node, content: str) -> bool
-        -_has_storage_class(node: Node, content: str, storage_class: str) -> bool
-        -_has_virtual_specifier(node: Node, content: str) -> bool
-        -_is_enum_class(node: Node, content: str) -> bool
+        -_symbol_to_def(symbol: Dict, file_path: str, lines: List[str]) -> SymbolDef
+    }
+
+    class "declarations.py" as Declarations <<module>> #LightGreen {
+        +is_cpp_header(content: str) -> bool
+        +parse(parser: Parser, content: str) -> Tree
+        +declarations(root: Node, variables: bool = False) -> List[Dict]
     }
     
     ' ========================================
@@ -185,6 +177,7 @@ package "mcp_server.plugins.cpp_plugin" <<Component>> {
     ' ========================================
     
     Plugin --> tree_sitter_languages : loads C++ grammar
+    Plugin --> Declarations : takes names, kinds and signatures from
     Plugin --> FuzzyIndexer : indexes symbols
     Plugin --> SQLiteStore : persists symbols
     Plugin ..> SymbolTypes : extracts

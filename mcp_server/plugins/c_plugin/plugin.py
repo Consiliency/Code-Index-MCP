@@ -8,6 +8,7 @@ from typing import Iterable, Optional
 from tree_sitter import Parser
 from tree_sitter_language_pack import get_language as _get_ts_language
 
+from ...core.parse_failures import MISSING_GRAMMAR_KEY
 from ...plugin_base import (
     IndexShard,
     IPlugin,
@@ -18,6 +19,7 @@ from ...plugin_base import (
 )
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ...utils.grammar_cache import unavailable_grammar
 from ..cpp_plugin.declarations import declarations, is_cpp_header, parse
 
 logger = logging.getLogger(__name__)
@@ -31,9 +33,12 @@ class Plugin(IPlugin):
         self._language = _get_ts_language("c")
         self._parser = Parser()
         self._parser.language = self._language
-        # For C++ headers. Loaded here, because a sandbox worker reads no files later.
-        self._cpp_parser = Parser()
-        self._cpp_parser.language = _get_ts_language("cpp")
+        # For C++ headers. Loaded here, because a sandbox worker reads no files later. C files
+        # must not wait for this grammar: without it, these headers are read as C for now.
+        self._cpp_parser: Optional[Parser] = None
+        if unavailable_grammar("cpp") is None:
+            self._cpp_parser = Parser()
+            self._cpp_parser.language = _get_ts_language("cpp")
 
         # Initialize indexer and storage
         self._indexer = FuzzyIndexer(sqlite_store=sqlite_store)
@@ -91,7 +96,8 @@ class Plugin(IPlugin):
         self._indexer.add_file(str(path), content)
 
         # Parse with Tree-sitter. Many ``.h`` files are C++; their text tells.
-        cpp = path.suffix.lower() == ".h" and is_cpp_header(content)
+        cpp_header = path.suffix.lower() == ".h" and is_cpp_header(content)
+        cpp = cpp_header and self._cpp_parser is not None
         tree = self._parser.parse(content.encode("utf-8"))
         root = tree.root_node
 
@@ -119,7 +125,7 @@ class Plugin(IPlugin):
             )
 
         macros = self._find_nodes(root, ["preproc_def", "preproc_function_def"])
-        if cpp:
+        if cpp and self._cpp_parser is not None:
             cpp_tree = parse(self._cpp_parser, content)
             symbols = declarations(cpp_tree.root_node, variables=True)
             symbols += [self._extract_macro(node, content) for node in macros]
@@ -174,7 +180,14 @@ class Plugin(IPlugin):
                     file_id, include["path"], as_name=None, line=include["line"]
                 )
 
-        return {"file": str(path), "symbols": symbols, "language": "cpp" if cpp else self.lang}
+        shard: IndexShard = {
+            "file": str(path),
+            "symbols": symbols,
+            "language": "cpp" if cpp else self.lang,
+        }
+        if cpp_header and not cpp:
+            shard["metadata"] = {MISSING_GRAMMAR_KEY: "cpp"}
+        return shard
 
     def _find_nodes(self, node, node_types):
         """Find all nodes of the given type(s), in the order of the file."""
