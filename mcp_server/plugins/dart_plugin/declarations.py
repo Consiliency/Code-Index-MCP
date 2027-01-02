@@ -50,23 +50,21 @@ _RESERVED = frozenset(
     "while with".split()
 )
 
-#: Comments and raw texts. An unfinished one goes to the end of the file, so that no search
-#: starts again for it.
-_RAW = (
-    r"//[^\n]*|/\*.*?(?:\*/|\Z)"
-    r"|(?<![\w$])r(?:'''.*?(?:'''|\Z)|\"\"\".*?(?:\"\"\"|\Z)|'[^'\n]*'?|\"[^\"\n]*\"?)"
-)
-#: The same and other texts, without a look at the texts in a ``${...}``.
+#: Line comments and raw texts. An unfinished one goes to the end of the file, so that no
+#: search starts again for it.
+_RAW = r"//[^\n]*|(?<![\w$])r(?:'''.*?(?:'''|\Z)|\"\"\".*?(?:\"\"\"|\Z)|'[^'\n]*'?|\"[^\"\n]*\"?)"
+#: The same, block comments and other texts, without a look at what is nested in them.
 _TEXTS = re.compile(
-    _RAW + r"|'''(?:[^\\]|\\.)*?(?:'''|\Z)|\"\"\"(?:[^\\]|\\.)*?(?:\"\"\"|\Z)"
+    _RAW + r"|/\*.*?(?:\*/|\Z)|'''(?:[^\\]|\\.)*?(?:'''|\Z)|\"\"\"(?:[^\\]|\\.)*?(?:\"\"\"|\Z)"
     r"|'(?:[^'\\\n]|\\.)*'?|\"(?:[^\"\\\n]|\\.)*\"?",
     re.DOTALL,
 )
 _QUOTES = ("'''", '"""', "'", '"')
-#: What can come next in code, in a ``${...}``, and after each kind of quote.
+#: What can come next in code, in a ``${...}``, in a block comment, and after each quote.
 _NEXT = {
-    "": re.compile("|".join((_RAW, *_QUOTES)), re.DOTALL),
-    "{": re.compile("|".join((_RAW, *_QUOTES, "[{}]")), re.DOTALL),
+    "": re.compile("|".join((_RAW, r"/\*", *_QUOTES)), re.DOTALL),
+    "{": re.compile("|".join((_RAW, r"/\*", *_QUOTES, "[{}]")), re.DOTALL),
+    "/*": re.compile(r"/\*|\*/"),
     **{
         quote: re.compile(rf"\\.|\$\{{|{quote}" + (r"|\n" if len(quote) == 1 else ""), re.DOTALL)
         for quote in _QUOTES
@@ -90,7 +88,7 @@ _CONSTRUCTOR_PARTS = re.compile(
 def _without_texts(source: str) -> str:
     """The code without comments and texts, which can hold code that holds texts."""
     parts: List[str] = []
-    inside: List[str] = []  # The open quotes and braces.
+    inside: List[str] = []  # The open quotes, braces and comments.
     start = at = done = 0
     while found := _NEXT[inside[-1] if inside else ""].search(source, at):
         text, at = found[0], found.end()
@@ -98,9 +96,9 @@ def _without_texts(source: str) -> str:
             start = found.start()
         if text in _QUOTES and not (inside and inside[-1] == text):
             inside.append(text)
-        elif text in {"{", "${"}:
-            inside.append("{")
-        elif inside and (text in _QUOTES or text in "}\n"):
+        elif text in {"{", "${", "/*"}:
+            inside.append(text.lstrip("$"))
+        elif inside and (text in _QUOTES or text in {"}", "\n", "*/"}):
             inside.pop()
         if not inside:
             parts += [source[done:start], re.sub(r"[^\n]", " ", source[start:at])]
