@@ -57,7 +57,8 @@ X-Index-Coverage: {"state": "degraded", "incomplete_file_count": 1, "incomplete_
 ```
 
 - `unavailable_languages` and `deferred_files`: languages left out because their
-  grammar or a package is missing, and how many files that is
+  grammar or a package is missing, and how many files that is. Without the C++
+  grammar that includes C++ `.h` files, which are read as C until it is there
 - `missing_extras`: the missing packages, such as `javalang` of the `java` extra
 - `incomplete_file_count` and `incomplete_files`: files that could not be parsed.
   Text search finds them, but symbols and semantic results are missing. The count

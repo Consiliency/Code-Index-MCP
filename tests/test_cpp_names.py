@@ -18,6 +18,7 @@ from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
 from mcp_server.storage import sqlite_store
 from mcp_server.storage.search_readers import GenerationBM25
 from mcp_server.storage.sqlite_store import SQLiteStore
+from mcp_server.utils import grammar_cache
 from tests.test_declared_symbol_names import PADDING, _server
 
 WIDGET = """\
@@ -369,17 +370,27 @@ def test_c_files_do_not_wait_for_the_cpp_grammar(server, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(c_plugin, "unavailable_grammar", missing)
         patch.setattr(sqlite_store, "unavailable_grammar", missing)
+        patch.setattr(
+            grammar_cache,
+            "_missing_to_parse",
+            lambda language, _available: [language] if language == "cpp" else [],
+        )
         assert server.sync().action == "full_index"
         assert set(_languages(server).values()) == {"c"}
         assert ("plain", "struct", 8) in server.symbols("plain.h")
         assert ("WIDGET_LIMIT", "macro", 2) in server.symbols("widget.h")
+        coverage = server.call("symbol_lookup", symbol="Widget")["coverage"]
+        assert coverage["state"] == "degraded" and coverage["recoverable"] is False
+        assert coverage["unavailable_languages"] == coverage["missing_grammars"] == ["cpp"]
+        assert coverage["deferred_files"] == 3
         # Nothing to repair yet, so no sync is repeated without end.
         assert server.manager.recoverable_degraded_languages(server.info()) == set()
         assert server.sync().action == "up_to_date"
-    answer = server.call("symbol_lookup", symbol="Widget")
-    assert answer["coverage"]["old_name_file_count"] == 3
+    # The grammar is there, and the next sync reads the headers as C++.
+    assert server.call("symbol_lookup", symbol="Widget")["coverage"]["recoverable"] is True
     assert server.sync().action == "incremental_update"
-    assert server.call("symbol_lookup", symbol="Widget")["kind"] == "class"
+    answer = server.call("symbol_lookup", symbol="Widget")
+    assert answer["kind"] == "class" and "coverage" not in answer
     assert server.sync().action == "up_to_date"
 
 
@@ -405,6 +416,17 @@ LONG = [
     "f() {} noexcept {} = {} 1;\n",
     "FOO\n{}\na {} ;\n",
     "FOO a<b {} ;\n",
+    "f() {} const {} noexcept{}(a) {} FOO{}(a) {} -> {} ;\n",
+    "f() {} override {} final {} && {} FOO {} = {} 0;\n",
+    "f() FOO {} : {} a {} (b);\n",
+    "FOO(a, {} 0) {} ;\n",
+    "static {} FOO {} a {} b;\n",
+    "FOO(a{}) {} \n {} a;\n",
+    "class {} a {} FOO {} ;\n",
+    "a {} b:: {} *c();\n",
+    "#if {}\n{} : a {}\n#endif {} a\n",
+    "__has_include( {} <a {} b>)\n",
+    "enum a {} {{ {} ;\n",
 ]
 #: Repeated, as one line or as many.
 REPEATED = [
@@ -416,6 +438,32 @@ REPEATED = [
     "class FOO ",
     "struct FOO(",
     ") FOO ",
+    ") const ",
+    ") const FOO",
+    ") noexcept(",
+    ") noexcept(a) FOO(b) ",
+    ") override FOO ",
+    ") final FOO(a(b)) ",
+    ") & FOO && ",
+    ") throw() FOO\n",
+    ") FOO -> ",
+    ") FOO : a<",
+    ") = default",
+    "FOO(",
+    "FOO(a,",
+    "FOO(a,\n",
+    "FOO(a)\n",
+    "FOO(a)\nb(\n",
+    "static FOO ",
+    "static [[a]] ",
+    "class a FOO ",
+    "enum class ",
+    "a b::",
+    "#if a\n:\n",
+    "#if a\n: b\n#endif\n",
+    "__has_include(<",
+    "enum {\n#define a\n",
+    "enum a",
     "GUARDED_BY(",
     "namespace ",
     "namespace a\n{\n",
@@ -447,7 +495,7 @@ def test_cost_grows_with_the_file():
     texts = {unit: unit * (size // len(unit)) for unit in REPEATED}
     for form in LONG:
         for run in (" " * size, "\n" * size, f"/*{'x' * size}*/", f'"{'x' * size}"'):
-            texts[f"{form} {run[:3]}"] = form.replace("{}", run)
+            texts[f"{form} {run[:3]}"] = form.replace("{{", "{").replace("{}", run)
     assert {name: taken for name, text in texts.items() if (taken := _seconds(text)) > 0.25} == {}
 
 
@@ -483,6 +531,48 @@ def _names(text: str) -> list[tuple[str, str]]:
         ("enum A_API Color { RED };\n", [("Color", "enum"), ("Color::RED", "enumerator")]),
         ("struct B { int y A_GUARDED_BY(mu()); };\n", [("B::y", "field")]),
         ("BOOL WINAPI main(int a) {}\n", [("main", "function")]),
+        ("class Foo A_FINAL : public B {};\n", [("Foo", "class")]),
+        ("class A_API [[nodiscard]] Foo A_FINAL {};\n", [("Foo", "class")]),
+        (
+            "enum class A1 { ONE };\nenum Kind A_TYPE(: int) { TWO };\n",
+            [("A1", "enum"), ("Kind", "enum")],
+        ),
+        ("static A_INLINE A_PURE B::C\nrun(int a);\n", [("run", "function")]),
+        ("[[nodiscard]] A_INLINE std::optional<int>\nrun() {}\n", [("run", "function")]),
+        (
+            "struct B {\n  A_X A_Y\n  operator bool() const A_Z {}\n};\n",
+            [("B::operator bool", "method")],
+        ),
+        ('A_PUSH\nA_OFF("-W")\n\nnamespace n {\nint f() {}\n}\n', [("n::f", "function")]),
+        (
+            "struct B {\n  int f();\n  A_X(&&)\n  A_X(<)\n};\n",
+            [("B", "struct"), ("B::f", "method")],
+        ),
+        (
+            "A_OFF(4251 \\\n/* a */)\nA_flag(b);\nnamespace n {\nint f() {}\n}\n",
+            [("n::f", "function")],
+        ),
+        (
+            "A_VALUE(void, );\nA_VALUE(char, '\\0');\nA_VALUE(int, 0);\nclass B {};\n",
+            [("B", "class")],
+        ),
+        (
+            "struct B {\n  static T C::*get(D*) { return 0; }\n  int f();\n};\n",
+            [("B::get", "method"), ("B::f", "method")],
+        ),
+        # Directives in places where the grammar has none.
+        (
+            "class B\n#ifndef A_X\n    : public C\n#endif\n{\n  int f();\n};\n",
+            [("B", "class"), ("B::f", "method")],
+        ),
+        (
+            'enum B : int {\n#define A_X(a) a,\n#include "x.def"\n  ONE\n};\n',
+            [("B", "enum"), ("B::ONE", "enumerator")],
+        ),
+        (
+            "#if A_Y && __has_include(<a/b.h>)\nclass B {};\n#endif\nclass C {};\n",
+            [("B", "class"), ("C", "class")],
+        ),
         # A local type is no symbol.
         ("int (stop)(int a) { struct S {}; }\n", [("stop", "function")]),
         ("namespace n {}\nint n::f() {}\n", [("n", "namespace"), ("n::f", "function")]),
@@ -497,6 +587,55 @@ def test_names_and_kinds(text, names):
     assert not {"A_API", "FOO", "a", "S", "stat", "A_CALL", "B::A_GUARDED_BY"} & {
         name for name, _kind in found
     }
+
+
+#: What can be between the parameters and the body, with macros anywhere in it.
+AFTER_PARAMETERS = [
+    "A_X",
+    "A_X A_Y(mu) A_Z",
+    "A_X(mu(), a(b))",
+    "const A_X",
+    "const A_X(mu)",
+    "const volatile A_X",
+    "noexcept A_X",
+    "noexcept(noexcept(g(a(1)))) A_X(mu)",
+    "const noexcept A_X noexcept A_Y",
+    "throw() A_X",
+    "& A_X",
+    "const&& A_X(mu)",
+    "override A_X",
+    "final A_X(mu)",
+    "A_X override",
+]
+
+
+@pytest.mark.parametrize("words", AFTER_PARAMETERS)
+def test_macros_after_the_parameters(words):
+    """Not one of them hides the method or becomes a name, and the next method is there too."""
+    for end in (" {}", "\n  {}", ";", " = 0;", " = delete;", " -> int {}", " -> int;"):
+        text = f"struct B {{\n  auto f(int a) {words}{end}\n  int next();\n}};\n"
+        expected = [("B", "struct"), ("B::f", "method"), ("B::next", "method")]
+        assert _names(text) == expected, text
+    for text in (f"B& operator=(const B&) {words} = default;", f"B(int a) {words} : c(a) {{}}"):
+        assert len(_names(f"struct B {{\n  {text}\n  int next();\n}};\n")) == 3, text
+    assert _names(f"int f() {{ return (a) {words}; }}\nint g() {{}}\n")[-1] == ("g", "function")
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "class B\n#ifdef A_X\n    : public C\n#else\n    : public D\n#endif\n{",
+        "class a_api B : public C {",
+        "a_macro namespace n {",
+    ],
+)
+def test_definitions_in_a_body_that_is_none(head):
+    """The grammar takes a class or a namespace it cannot read for a function."""
+    inside = "template <class T>\nvoid one(T a) {}\nexplicit B(int a) {}\nEACH(a, b) {}\n"
+    found = dict(_names(f"{head}\n{inside}struct C {{}};\nint two() const {{}}\n}};\n"))
+    assert found == {"one": "function", "B": "function", "C": "struct", "two": "function"}
+    # These are in a function.
+    assert _names("int f() { struct C { int g() {} }; EACH(a, b) {} }\n") == [("f", "function")]
 
 
 def test_function_pointers_are_no_functions():
@@ -559,8 +698,14 @@ def test_signatures_are_those_of_the_source():
         "Handler": (18, "using Handler = std::function<void(const Foo&)>"),
         "Small": (20, "template<class T> concept Small = sizeof(T) < 9"),
     }
-    long = CppPlugin().indexFile("a.hpp", f"int f({'int a, ' * 5000}int b);")["symbols"][0]
-    assert 900 < len(long["signature"]) < 1100
+    long = (f"int f({'int a, ' * 5000}int b);", f"class A : {'public B, ' * 9000}public C {{}};")
+    for text in long:
+        signature = CppPlugin().indexFile("a.hpp", text)["symbols"][0]["signature"]
+        assert 900 < len(signature) < 1100
+    text = "template <>\nstruct A<B,  // one\n         /* two */ C> : n::D</* three */ E> {};\n"
+    (symbol,) = CppPlugin().indexFile("a.hpp", text)["symbols"]
+    assert symbol["symbol"] == "A<B, C>"
+    assert symbol["signature"] == "template<> struct A<B, C> : n::D< E>"
 
 
 def test_deep_and_long_code_ends_no_build():
