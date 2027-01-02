@@ -926,7 +926,7 @@ def test_old_index_says_so_and_the_next_sync_repairs_only_those_files(server, mo
     assert "mcp-index repository sync" in answer["coverage"]["remediation"]
     assert "parsed" not in answer["coverage"]["remediation"]
     assert (
-        "2 Rust, Swift, Kotlin, C#, Java or Dart" in answer["note"]
+        "2 Rust, Swift, Kotlin, C#, Java, Dart or C/C++" in answer["note"]
         and "grammar" not in answer["note"]
     )
     status = server.call("get_status")
@@ -1152,7 +1152,8 @@ def test_repair_keeps_summaries_and_embeds_only_the_old_files(runtime, monkeypat
 
 
 def test_every_language_named_from_the_tree_is_marked():
-    assert set(DECLARED_NAMES_LANGUAGES) == {*_DECLARED_KINDS, "c_sharp", "csharp", "dart", "java"}
+    others = {"c", "c_sharp", "cpp", "csharp", "dart", "java"}
+    assert set(DECLARED_NAMES_LANGUAGES) == {*_DECLARED_KINDS, *others}
 
 
 def test_a_chunk_without_a_name_has_no_symbol_in_any_language():
@@ -1174,5 +1175,5 @@ def test_note_names_both_gaps():
     note = coverage_note({"incomplete_file_count": 1, "old_name_file_count": 3})
     assert (
         "1 file(s) could not be parsed" in note
-        and "3 Rust, Swift, Kotlin, C#, Java or Dart" in note
+        and "3 Rust, Swift, Kotlin, C#, Java, Dart or C/C++" in note
     )

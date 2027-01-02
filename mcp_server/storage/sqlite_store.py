@@ -397,9 +397,10 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
         rows = conn.execute(
             "SELECT relative_path, language FROM files WHERE COALESCE(is_deleted, 0) = 0 "
             f"AND language IN ({', '.join('?' for _ in languages)}) "
+            "AND (language != 'c' OR relative_path LIKE '%.h') "
             "AND instr(COALESCE(metadata, ''), iif(language = 'kotlin', ?, ?)) = 0 "
             # In these languages a file without any symbol can be one whose names were missed.
-            "AND (language IN ('c_sharp', 'csharp', 'dart', 'java', 'kotlin') "
+            "AND (language IN ('c', 'c_sharp', 'cpp', 'csharp', 'dart', 'java', 'kotlin') "
             "OR EXISTS (SELECT 1 FROM symbols WHERE file_id = files.id))",
             (
                 *languages,

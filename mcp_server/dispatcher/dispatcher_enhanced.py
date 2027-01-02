@@ -46,6 +46,7 @@ from ..core.parse_failures import (
     DECLARED_NAMES_KEY,
     DECLARED_NAMES_LANGUAGES,
     PARSE_FAILURE_KEY,
+    SECONDARY_KEY,
     WHOLE_NAMES_KEY,
     chunking_failure_reason,
     parse_failure_reason,
@@ -1277,6 +1278,8 @@ class EnhancedDispatcher:
         path = row.get("relative_path") or row.get("file_path") or ""
         return (
             self._is_document_symbol(row),
+            # C++: ``class Foo;`` and the like come after the definition (#231).
+            f'"{SECONDARY_KEY}": true' in (row.get("metadata") or ""),
             row["name"] != symbol,
             # A constructor has the name of its type; a local function is seen nowhere else.
             row["kind"] in {"constructor", "local_function"},
@@ -3984,6 +3987,8 @@ class EnhancedDispatcher:
         except ValueError:
             relative_path = sqlite_store.path_resolver.normalize_path(path)
         content_hash = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        if language == "c" and isinstance(shard, dict) and shard.get("language") == "cpp":
+            language = "cpp"  # The C plugin owns ``.h`` and found C++ in this one (#231).
         metadata = shard.get("metadata") if isinstance(shard, dict) else None
         failures = {
             key: shard[key]

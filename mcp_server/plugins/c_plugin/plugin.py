@@ -18,6 +18,7 @@ from ...plugin_base import (
 )
 from ...storage.sqlite_store import SQLiteStore
 from ...utils.fuzzy_indexer import FuzzyIndexer
+from ..cpp_plugin.declarations import declarations, is_cpp_header, parse
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,9 @@ class Plugin(IPlugin):
         self._language = _get_ts_language("c")
         self._parser = Parser()
         self._parser.language = self._language
+        # For C++ headers. Loaded here, because a sandbox worker reads no files later.
+        self._cpp_parser = Parser()
+        self._cpp_parser.language = _get_ts_language("cpp")
 
         # Initialize indexer and storage
         self._indexer = FuzzyIndexer(sqlite_store=sqlite_store)
@@ -86,7 +90,8 @@ class Plugin(IPlugin):
         # Add to fuzzy indexer
         self._indexer.add_file(str(path), content)
 
-        # Parse with Tree-sitter
+        # Parse with Tree-sitter. Many ``.h`` files are C++; their text tells.
+        cpp = path.suffix.lower() == ".h" and is_cpp_header(content)
         tree = self._parser.parse(content.encode("utf-8"))
         root = tree.root_node
 
@@ -108,145 +113,52 @@ class Plugin(IPlugin):
                 self._repository_id,
                 str(path),
                 rel_path,
-                language="c",
+                language="cpp" if cpp else "c",
                 size=len(content),
                 hash=file_hash,
             )
 
-        symbols = []
+        macros = self._find_nodes(root, ["preproc_def", "preproc_function_def"])
+        if cpp:
+            cpp_tree = parse(self._cpp_parser, content)
+            symbols = declarations(cpp_tree.root_node, variables=True)
+            symbols += [self._extract_macro(node, content) for node in macros]
+        else:
+            symbols = [
+                *(
+                    self._extract_function(n, content)
+                    for n in self._find_nodes(root, "function_definition")
+                ),
+                *(
+                    self._extract_struct(n, content)
+                    for n in self._find_nodes(root, "struct_specifier")
+                ),
+                *(self._extract_enum(n, content) for n in self._find_nodes(root, "enum_specifier")),
+            ]
+            for node in self._find_nodes(root, "type_definition"):
+                symbols += self._extract_typedef(node, content)
+            symbols += [self._extract_macro(node, content) for node in macros]
+            for node in self._find_nodes(root, "declaration"):
+                symbols += self._extract_global_variables(node, content)
+        symbols = [symbol for symbol in symbols if symbol]
 
-        # Extract functions
-        for node in self._find_nodes(root, "function_definition"):
-            symbol_info = self._extract_function(node, content)
-            if symbol_info:
-                symbols.append(symbol_info)
-
-                # Store in SQLite
-                if self._sqlite_store and file_id:
-                    symbol_id = self._sqlite_store.store_symbol(
-                        file_id,
-                        symbol_info["symbol"],
-                        symbol_info["kind"],
-                        symbol_info["line"],
-                        symbol_info["span"][1],
-                        signature=symbol_info["signature"],
-                    )
-                    # Add to fuzzy indexer with metadata
-                    self._indexer.add_symbol(
-                        symbol_info["symbol"],
-                        str(path),
-                        symbol_info["line"],
-                        {"symbol_id": symbol_id, "file_id": file_id},
-                    )
-
-        # Extract struct definitions
-        for node in self._find_nodes(root, "struct_specifier"):
-            symbol_info = self._extract_struct(node, content)
-            if symbol_info:
-                symbols.append(symbol_info)
-
-                if self._sqlite_store and file_id:
-                    symbol_id = self._sqlite_store.store_symbol(
-                        file_id,
-                        symbol_info["symbol"],
-                        symbol_info["kind"],
-                        symbol_info["line"],
-                        symbol_info["span"][1],
-                        signature=symbol_info["signature"],
-                    )
-                    self._indexer.add_symbol(
-                        symbol_info["symbol"],
-                        str(path),
-                        symbol_info["line"],
-                        {"symbol_id": symbol_id, "file_id": file_id},
-                    )
-
-        # Extract enum definitions
-        for node in self._find_nodes(root, "enum_specifier"):
-            symbol_info = self._extract_enum(node, content)
-            if symbol_info:
-                symbols.append(symbol_info)
-
-                if self._sqlite_store and file_id:
-                    symbol_id = self._sqlite_store.store_symbol(
-                        file_id,
-                        symbol_info["symbol"],
-                        symbol_info["kind"],
-                        symbol_info["line"],
-                        symbol_info["span"][1],
-                        signature=symbol_info["signature"],
-                    )
-                    self._indexer.add_symbol(
-                        symbol_info["symbol"],
-                        str(path),
-                        symbol_info["line"],
-                        {"symbol_id": symbol_id, "file_id": file_id},
-                    )
-
-        # Extract typedefs (returns a list per node)
-        for node in self._find_nodes(root, "type_definition"):
-            for symbol_info in self._extract_typedef(node, content):
-                symbols.append(symbol_info)
-
-                if self._sqlite_store and file_id:
-                    symbol_id = self._sqlite_store.store_symbol(
-                        file_id,
-                        symbol_info["symbol"],
-                        symbol_info["kind"],
-                        symbol_info["line"],
-                        symbol_info["span"][1],
-                        signature=symbol_info["signature"],
-                    )
-                    self._indexer.add_symbol(
-                        symbol_info["symbol"],
-                        str(path),
-                        symbol_info["line"],
-                        {"symbol_id": symbol_id, "file_id": file_id},
-                    )
-
-        # Extract macros
-        for node in self._find_nodes(root, ["preproc_def", "preproc_function_def"]):
-            symbol_info = self._extract_macro(node, content)
-            if symbol_info:
-                symbols.append(symbol_info)
-
-                if self._sqlite_store and file_id:
-                    symbol_id = self._sqlite_store.store_symbol(
-                        file_id,
-                        symbol_info["symbol"],
-                        symbol_info["kind"],
-                        symbol_info["line"],
-                        symbol_info["span"][1],
-                        signature=symbol_info["signature"],
-                    )
-                    self._indexer.add_symbol(
-                        symbol_info["symbol"],
-                        str(path),
-                        symbol_info["line"],
-                        {"symbol_id": symbol_id, "file_id": file_id},
-                    )
-
-        # Extract global variables
-        for node in self._find_nodes(root, "declaration"):
-            symbol_infos = self._extract_global_variables(node, content)
-            for symbol_info in symbol_infos:
-                symbols.append(symbol_info)
-
-                if self._sqlite_store and file_id:
-                    symbol_id = self._sqlite_store.store_symbol(
-                        file_id,
-                        symbol_info["symbol"],
-                        symbol_info["kind"],
-                        symbol_info["line"],
-                        symbol_info["span"][1],
-                        signature=symbol_info["signature"],
-                    )
-                    self._indexer.add_symbol(
-                        symbol_info["symbol"],
-                        str(path),
-                        symbol_info["line"],
-                        {"symbol_id": symbol_id, "file_id": file_id},
-                    )
+        if self._sqlite_store and file_id:
+            for symbol in symbols:
+                symbol_id = self._sqlite_store.store_symbol(
+                    file_id,
+                    symbol["symbol"],
+                    symbol["kind"],
+                    symbol["line"],
+                    symbol["span"][1],
+                    signature=symbol["signature"],
+                )
+                # Add to fuzzy indexer with metadata
+                self._indexer.add_symbol(
+                    symbol["symbol"],
+                    str(path),
+                    symbol["line"],
+                    {"symbol_id": symbol_id, "file_id": file_id},
+                )
 
         # Extract includes
         includes = self._extract_includes(root, content)
@@ -262,19 +174,20 @@ class Plugin(IPlugin):
                     file_id, include["path"], as_name=None, line=include["line"]
                 )
 
-        return {"file": str(path), "symbols": symbols, "language": self.lang}
+        return {"file": str(path), "symbols": symbols, "language": "cpp" if cpp else self.lang}
 
     def _find_nodes(self, node, node_types):
-        """Recursively find all nodes of the given type(s)."""
+        """Find all nodes of the given type(s), in the order of the file."""
         if isinstance(node_types, str):
             node_types = [node_types]
 
         results = []
-        if node.type in node_types:
-            results.append(node)
-
-        for child in node.children:
-            results.extend(self._find_nodes(child, node_types))
+        pending = [node]  # Not recursive: C++ read as C gives very deep trees.
+        while pending:
+            node = pending.pop()
+            if node.type in node_types:
+                results.append(node)
+            pending.extend(reversed(node.children))
 
         return results
 

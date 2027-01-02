@@ -9,12 +9,14 @@ The plugin is `Plugin` in `plugin.py`. It parses C++ with the `cpp` grammar from
 - **Lint**: `make agent-lint-local` (black, isort, flake8, new mypy findings; whole project)
 
 ## Behavior
-- **Files**: `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.h`, `.hh`, `.h++`, `.hxx`, in any letter case. The server sends `.h` files to the C plugin, because C owns `.h` in `language_registry.py`.
+- **Files**: `.cpp`, `.cc`, `.cxx`, `.c++`, `.hpp`, `.h`, `.hh`, `.h++`, `.hxx`, in any letter case. The server sends `.h` files to the C plugin, because C owns `.h` in `language_registry.py`. That plugin takes the names of C++ headers from `declarations.py` too.
 - **Symbol kinds**: `namespace`, `class`, `struct`, `union`, `function`, `method`, `constructor`, `destructor`, `field`, `enum`, `enumerator`, `typedef`, `type_alias`.
-- **Names**: qualified with namespace and class (`outer::inner::MyClass`), except namespaces themselves. A method defined outside its class (`Foo::bar`) is a `function` without the class name.
+- **Names** (`declarations.py`): qualified with namespace and class (`outer::inner::MyClass`), except namespaces themselves. An unnamed namespace, `extern "C"` and `#if` add nothing to the name. A method defined outside its class is `Foo::bar` with the kind `method`; it is a `function` if `Foo` is a namespace that the same file opens.
+- **Secondary symbols**: declarations without a body, constructors, fields and enumerators have `"secondary": true` in their metadata. `symbol_lookup` prefers other symbols of the same name.
+- **Macros**: words in capitals that the grammar would take for a name or a type (`class FOO_API Foo`, `FOO_NAMESPACE_BEGIN`) are blanked before parsing. Positions stay.
 - **Templates**: keep the kind of the class or function and set `is_template`. `parse_templates` returns them with type `template`.
 - **Base classes**: plain and qualified names appear in the class signature. Template bases (`Base<T>`), access levels and `virtual` are left out.
-- **Not extracted**: lambdas, macros, methods declared in a class without a body, enums and type aliases inside a class, and the contents of anonymous namespaces.
+- **Not extracted**: lambdas, macros, variables outside classes, anything inside a function body, and what the grammar cannot parse, for example a class with an `#if` in the middle of an expression.
 - **References**: `findReferences` matches whole words, line by line, in the files this instance has indexed. If it has indexed none, it scans the current directory.
 - `search` returns nothing for `semantic` requests.
 - `IPlugin` methods return plain values. The `ICppPlugin` and `ILanguageAnalyzer` methods return `Result`.
