@@ -1,6 +1,6 @@
 # C Plugin Agent Configuration
 
-The plugin is `Plugin` in `plugin.py`. It parses C with the `c` grammar from `tree-sitter-language-pack` and implements `IPlugin` (`mcp_server/plugin_base.py`).
+The plugin is `Plugin` in `plugin.py`. It parses C with the `c` grammar, and C++ headers with the `cpp` grammar, from `tree-sitter-language-pack` and implements `IPlugin` (`mcp_server/plugin_base.py`).
 
 ## Commands
 - **Install**: `uv sync --locked --extra dev`
@@ -10,7 +10,8 @@ The plugin is `Plugin` in `plugin.py`. It parses C with the `c` grammar from `tr
 
 ## Behavior
 - **Files**: `.c` and `.h`, in any letter case. C owns `.h` in `language_registry.py`, so C++ headers named `.h` also come here.
-- **Symbol kinds**: `function` (definitions only), `struct`, `enum`, `typedef`, `macro`, `variable` (outside functions).
+- **C++ headers**: `is_cpp_header` (`cpp_plugin/declarations.py`) decides by the text of the `.h` file alone, so the answer is the same in every build. Such a file is stored as `cpp`, and its names come from `declarations`, as for `.hpp`, plus macros and variables. A header without any C++ sign outside comments, texts and directives stays C, also in a C++ project. So do Objective-C headers.
+- **Symbol kinds in C**: `function` (definitions only), `struct`, `enum`, `typedef`, `macro`, `variable` (outside functions).
 - **Not extracted**: function prototypes, unions (a `typedef` of a union is), conditional compilation.
 - **Includes**: `_extract_includes` finds them, but they are neither returned nor stored: `SQLiteStore` has no `store_import`.
 - **References**: `findReferences` matches identifiers by name in the files this instance has indexed. If it has indexed none, it scans the current directory.

@@ -403,6 +403,7 @@ agent-gate-local: agent-fast-local agent-lint-local
 		tests/test_grammar_prefetch_retry.py tests/test_chunker_adapter.py \
 		tests/test_declared_symbol_names.py tests/test_typescript_settings.py \
 		tests/test_dart_names.py tests/test_dart_plugin.py \
+		tests/test_cpp_names.py tests/test_cpp_plugin.py tests/test_c_plugin.py \
 		tests/test_chunker_scheme_recovery.py tests/test_chunker_identity_migration.py \
 		tests/test_sandbox_default_on.py tests/integration/test_sigterm_shutdown.py \
 		tests/test_index_kit_workflow.py tests/test_index_folder_out_of_git.py -q --no-cov

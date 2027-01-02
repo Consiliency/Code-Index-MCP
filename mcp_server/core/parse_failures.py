@@ -32,12 +32,28 @@ CHUNK_FAILURE_KEY = "chunk_failure"
 #: Older versions stored node types, such as ``struct_item``, as names in these languages,
 #: and left out C# names with letters such as ``ö`` (Consiliency/Code-Index-MCP#218). Java
 #: types had their package in the name, and words in comments and calls were methods (#227).
-#: Most Dart members and functions had no row (#232). So a row without the key is read again.
+#: C++ rows lacked many names, and so did C++ headers, which were read as C (#231): a ``c``
+#: row counts only if it is a ``.h`` file. Most Dart members and functions had no row (#232).
+#: So a row without the key is read again.
 DECLARED_NAMES_KEY = "declared_names"
-DECLARED_NAMES_LANGUAGES = ("c_sharp", "csharp", "dart", "java", "kotlin", "rust", "swift")
+DECLARED_NAMES_LANGUAGES = (
+    "c",
+    "c_sharp",
+    "cpp",
+    "csharp",
+    "dart",
+    "java",
+    "kotlin",
+    "rust",
+    "swift",
+)
 #: The same for Kotlin, whose rows got the key above while ``計算する`` was still stored as
 #: ``する``. A key of its own, so that a version that knows only the first one is content.
 WHOLE_NAMES_KEY = "whole_names"
+
+#: In the ``metadata`` of a C++ symbol: another one of that name is the better answer. It
+#: only announces something, or is a constructor, a field or an enumerator.
+SECONDARY_KEY = "secondary"
 
 #: Files one plugin may fail to parse in the whole index, not per update. Odd files
 #: are rare: a parser's own test data, or generated text. A handful is one of those;

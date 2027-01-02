@@ -388,8 +388,8 @@ _UNPARSED_REMEDIATION = (
 )
 
 _OLD_NAMES_REMEDIATION = (
-    "An older version may have stored some Rust, Swift, Kotlin, C#, Java and Dart symbols "
-    "wrongly or not at all, so `symbol_lookup` can miss them or give a wrong kind or line. The next sync reads "
+    "An older version may have stored some Rust, Swift, Kotlin, C#, Java, Dart and C/C++ symbols wrongly "
+    "or not at all, so `symbol_lookup` can miss them or give a wrong kind or line. The next sync reads "
     "these files again."
 )
 _SYNC_OLD_NAMES = (
@@ -510,8 +510,8 @@ def coverage_note(coverage: dict[str, Any]) -> str:
     if old_names:
         parts.append(
             f"an older version may have stored wrong or incomplete symbols for {old_names} Rust, "
-            "Swift, Kotlin, C#, Java or Dart file(s), so symbol lookup can miss them or give a wrong "
-            "kind or line until the next sync."
+            "Swift, Kotlin, C#, Java, Dart or C/C++ file(s), so symbol lookup can miss them or give a wrong kind or "
+            "line until the next sync."
         )
     return "Index coverage is degraded: " + " Also, ".join(parts)
 
