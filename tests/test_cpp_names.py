@@ -268,6 +268,8 @@ def test_old_index_gets_the_cpp_names_with_the_next_sync(server, monkeypatch):
         "struct A { private:\n int x; };",
         "struct A { A(A) = delete; };",
         "/* it's */ class A {};",
+        "\ufeffclass A {};",
+        "\ufeff#pragma once\r\nnamespace größe { int f(); }",
     ],
 )
 def test_cpp_headers_are_recognized(text):
@@ -308,6 +310,11 @@ def _names(text: str) -> list[tuple[str, str]]:
         ("A_API A::A(int a) : b(a) {}\n", [("A::A", "constructor")]),
         ("void A_CALL A::run() A_LOCKS(b) {}\n", [("A::run", "method")]),
         ("enum E {\n  ONE,\n  LAST\n};\n", [("E", "enum"), ("E::ONE", "enumerator")]),
+        (
+            "class A_API Öl {};\nA_API Öl* öffnen(int ä) {}\n",
+            [("Öl", "class"), ("öffnen", "function")],
+        ),
+        ("template <class T> void Box<T>::put() {}\n", [("Box::put", "method")]),
         # Function pointers are no functions, and a local type is no symbol.
         ("int (*run)(int);\nint (stop)(int a) { struct S {}; }\n", [("stop", "function")]),
         ("namespace n {}\nint n::f() {}\n", [("n", "namespace"), ("n::f", "function")]),
