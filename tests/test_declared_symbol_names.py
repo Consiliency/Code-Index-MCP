@@ -5,6 +5,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import logging
+import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -25,7 +28,11 @@ from mcp_server.health.repository_readiness import (
 )
 from mcp_server.plugins.csharp_plugin.plugin import Plugin as CSharpPlugin
 from mcp_server.plugins.generic_treesitter_plugin import GenericTreeSitterPlugin
-from mcp_server.plugins.plugin_factory import PluginFactory
+from mcp_server.plugins.plugin_factory import (
+    SPECIFIC_PLUGIN_MODULES,
+    SPECIFIC_PLUGINS,
+    PluginFactory,
+)
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
 from mcp_server.plugins.swift_plugin.plugin import Plugin as SwiftPlugin
 from mcp_server.storage.sqlite_store import SQLiteStore
@@ -406,6 +413,123 @@ def test_symbol_lookup_finds_declarations_by_name(built, language):
         # The C++ and Java plugins store qualified names, and the class of a method is added.
         assert answer["symbol"].split(".")[-1] == symbol or symbol.startswith(".")
         assert Path(answer["defined_in"]).name == name
+
+
+#: More forms of files whose plugins write or split them in their own way.
+MORE = {
+    "view.jsx": "export const Row = () => <p>hi</p>;\nclass Grid { draw() {} }\n",
+    "util.mjs": "import { Row } from './view.jsx';\nexport function helper() {}\n",
+    "long.md": "---\ntitle: Long\n---\n# Long\n\n"
+    + "".join(f"## Part {n}\n\n{'many words here ' * 60}\n\n" for n in range(4))
+    + "```python\nprint(1)\n```\n\n- one\n- two\n",
+}
+
+#: Everything that a build stores for a file, without row numbers, times and folders.
+STORED = (
+    "SELECT relative_path, language, size, hash, content_hash, metadata FROM files",
+    "SELECT f.relative_path, s.name, s.kind, s.line_start, s.line_end, s.column_start, "
+    "s.column_end, s.signature, s.documentation, s.metadata "
+    "FROM symbols s JOIN files f ON f.id = s.file_id",
+    "SELECT f.relative_path, c.chunk_id, c.content, c.content_start, c.content_end, "
+    "c.line_start, c.line_end, c.node_type, c.parent_chunk_id, c.chunk_type, c.chunk_index, "
+    "c.metadata, s.name FROM code_chunks c JOIN files f ON f.id = c.file_id "
+    "LEFT JOIN symbols s ON s.id = c.symbol_id",
+    "SELECT f.relative_path, t.content FROM fts_code t JOIN files f ON f.id = t.file_id",
+)
+
+
+def test_java_and_every_other_language_are_stored_the_same_without_the_sandbox(
+    tmp_path, monkeypatch
+):
+    """With ``MCP_PLUGIN_SANDBOX_DISABLE=1`` such a build failed (#233)."""
+    monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+    files = {name: source for name, source, _names in DECLARED.values()} | MORE
+    found = {}
+    for mode, disable in (("sandbox", "0"), ("plain", "1")):
+        monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", disable)
+        (tmp_path / mode).mkdir()
+        # No worker reads plain text, so this file is in the second index only.
+        serving = _server(tmp_path / mode, {**files, "notes.txt": "only a walrus\n"})
+        server = next(serving)
+        try:
+            result = server.sync()
+            assert result.action == "full_index", result.error
+            with closing(sqlite3.connect(server.info().index_path)) as conn:
+                # Some metadata has the folder in which the build read the file.
+                rows = [
+                    sorted(re.sub(r"/[^' ]*/source/", "", repr(row)) for row in conn.execute(query))
+                    for query in STORED
+                ]
+            answers = [
+                server.call(tool, **arguments)
+                for tool, arguments in (
+                    *(("symbol_lookup", {"symbol": name}) for name in ("Panel", "Grid", "Long")),
+                    *(("search_code", {"query": word}) for word in ("helper", "words", "Shape")),
+                )
+            ]
+            text = json.dumps(answers).replace(str(tmp_path / mode), "")
+        finally:
+            serving.close()
+        found[mode] = rows, text
+    (sandbox, sandbox_answers), (plain, plain_answers) = found["sandbox"], found["plain"]
+    texts = [[row for row in rows if "'notes.txt'" in row] for rows in plain]
+    assert texts[0] and texts[3] and not any("'notes.txt'" in row for row in sandbox[0])
+    for number, rows in enumerate(plain):
+        assert [row for row in rows if row not in texts[number]] == sandbox[number]
+    assert all(sandbox)
+    assert plain_answers == sandbox_answers
+
+
+def test_files_that_leave_with_another_sandbox_setting_are_named(tmp_path, monkeypatch, caplog):
+    """Unchanged files too, and no build of either setting fails (#233)."""
+    monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
+    serving = _server(tmp_path, {**PADDING, "notes.txt": "only a walrus\n"})
+    server = next(serving)
+
+    def files_after(disable: str, commit: str) -> set[str]:
+        caplog.clear()
+        monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", disable)
+        (server.repo / commit).write_text("x = 1\n", encoding="utf-8")
+        _commit(server.repo)
+        result = server.sync()
+        assert result.action in ("full_index", "incremental_update"), result.error
+        with closing(sqlite3.connect(server.info().index_path)) as conn:
+            return {name for (name,) in conn.execute("SELECT relative_path FROM files")}
+
+    try:
+        with caplog.at_level(logging.WARNING):
+            assert "notes.txt" not in files_after("0", "one.py")
+            assert "notes.txt" in files_after("1", "two.py")
+            assert "leave the index" not in caplog.text
+            assert "notes.txt" not in files_after("0", "three.py")
+            assert "1 file(s) leave the index" in caplog.text and "notes.txt" in caplog.text
+    finally:
+        serving.close()
+
+
+def test_a_plugin_that_does_not_load_is_not_replaced_without_the_sandbox(monkeypatch):
+    """The generic plugin would store other symbols than a worker."""
+    monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", "1")
+    monkeypatch.delitem(SPECIFIC_PLUGINS, "kotlin")
+    module = SPECIFIC_PLUGIN_MODULES["kotlin"]
+    with monkeypatch.context() as patch:
+        patch.setitem(sys.modules, module, None)
+        with pytest.raises(ImportError):
+            PluginFactory.create_plugin("kotlin")
+    assert type(PluginFactory.create_plugin("kotlin")).__module__.startswith(module)
+
+
+def test_semantic_search_does_not_change_the_plugins_without_the_sandbox():
+    """It replaced some by simpler ones, which no worker uses."""
+    code = (
+        "from mcp_server.plugins.plugin_factory import SPECIFIC_PLUGINS as plugins\n"
+        "print(sorted(l for l, p in plugins.items() if 'semantic' in p.__module__.lower()))"
+    )
+    env = {**os.environ, "SEMANTIC_SEARCH_ENABLED": "true"}
+    run = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert run.stdout.splitlines()[-1:] == ["[]"], run.stderr
 
 
 @pytest.mark.parametrize(

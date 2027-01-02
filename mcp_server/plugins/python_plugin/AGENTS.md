@@ -49,7 +49,7 @@ uv run pytest tests/test_python_plugin.py -v --no-cov
 ## Files
 
 - `plugin.py`: `Plugin`, the default
-- `plugin_semantic.py`: `PythonPluginSemantic`, exported as `Plugin` when `SEMANTIC_SEARCH_ENABLED=true`
+- `plugin_semantic.py`: `PythonPluginSemantic`, exported as `Plugin` by the package when `SEMANTIC_SEARCH_ENABLED=true`; the server always uses `plugin.py`
 
 Both export the `IPlugin` methods `supports`, `indexFile`, `getDefinition`, `findReferences` and `search`.
 

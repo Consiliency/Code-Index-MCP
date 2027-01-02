@@ -6,7 +6,7 @@
 
 ## Overview
 - `plugin.py`: `Plugin`, the default. Parses with Tree-sitter grammars from `tree-sitter-language-pack`.
-- `plugin_semantic.py`: `JsPluginSemantic`, exported as `Plugin` when `SEMANTIC_SEARCH_ENABLED=true`. It finds only functions, classes and `const` arrow functions, with line-based regular expressions.
+- `plugin_semantic.py`: `JsPluginSemantic`, exported as `Plugin` by the package when `SEMANTIC_SEARCH_ENABLED=true`; the server always uses `plugin.py`. It finds only functions, classes and `const` arrow functions, with line-based regular expressions.
 
 ## File Support
 `Plugin` accepts `.js`, `.jsx`, `.mjs`, `.cjs`, `.ts`, `.tsx`, `.es6` and `.es`. Repository indexing never picks up `.es6` and `.es`, because the language registry does not list them. The server uses the separate `typescript_plugin` for `.ts` and `.tsx`.
@@ -24,5 +24,5 @@
 
 ## Limitations
 - React components are not told apart from other functions and classes.
-- The constructor ignores `sqlite_store`. After `bind(ctx)` the plugin stores files, functions, classes and variables, without their scope; it does not store class members, imports or exports.
+- The constructor ignores `sqlite_store`. The server binds the plugin without a store and stores what `indexFile` returns. After a `bind(ctx)` with a store the plugin itself stores files, functions, classes and variables, without their scope; it does not store class members, imports or exports.
 - No analysis of closures, promise chains or frameworks.

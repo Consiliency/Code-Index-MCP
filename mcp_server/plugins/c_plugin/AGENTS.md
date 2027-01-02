@@ -16,4 +16,4 @@ The plugin is `Plugin` in `plugin.py`. It parses C with the `c` grammar from `tr
 - **References**: `findReferences` matches identifiers by name in the files this instance has indexed. If it has indexed none, it scans the current directory.
 - `search` returns nothing for `semantic` requests.
 - The constructor reads the matching files under the current directory (except build folders) into its search index, unless `MCP_SKIP_PLUGIN_PREINDEX=true`. The sandbox worker sets that.
-- With `SEMANTIC_SEARCH_ENABLED=true` and the plugin sandbox disabled (`MCP_PLUGIN_SANDBOX_DISABLE=1`), the package loads `plugin_semantic.py` instead. Its symbol extraction is a simple line scan, not the one described here.
+- The server always uses `plugin.py`. The package exports the simpler `plugin_semantic.py` as `Plugin` when `SEMANTIC_SEARCH_ENABLED=true`.

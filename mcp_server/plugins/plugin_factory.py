@@ -12,6 +12,7 @@ tree-sitter based plugins for languages without specific implementations.
 """
 
 import asyncio
+import importlib
 import importlib.util
 import logging
 import os
@@ -43,7 +44,9 @@ logger = logging.getLogger(__name__)
 
 
 # Import specific plugins if they exist
-# Can be either a plugin class or a factory function
+# Can be either a plugin class or a factory function. From ``plugin``, because the packages
+# export a simpler scan instead if SEMANTIC_SEARCH_ENABLED is true. No worker sees that
+# variable, so both modes read a file the same way (#233).
 SPECIFIC_PLUGINS: Dict[str, Union[Type, Callable]] = {}
 
 # Dotted module paths for sandboxed-mode plugin construction. Each entry maps
@@ -137,14 +140,14 @@ class PluginUnavailableError(ValueError):
 
 
 try:
-    from .python_plugin import Plugin as PythonPlugin
+    from .python_plugin.plugin import Plugin as PythonPlugin
 
     SPECIFIC_PLUGINS["python"] = PythonPlugin
 except ImportError:
     logger.info("Python plugin not available, will use generic")
 
 try:
-    from .js_plugin import Plugin as JsPlugin
+    from .js_plugin.plugin import Plugin as JsPlugin
 
     SPECIFIC_PLUGINS["javascript"] = JsPlugin
 except ImportError:
@@ -158,28 +161,28 @@ except ImportError:
     logger.info("TypeScript plugin not available, will use generic")
 
 try:
-    from .c_plugin import Plugin as CPlugin
+    from .c_plugin.plugin import Plugin as CPlugin
 
     SPECIFIC_PLUGINS["c"] = CPlugin
 except ImportError:
     logger.info("C plugin not available, will use generic")
 
 try:
-    from .cpp_plugin import Plugin as CppPlugin
+    from .cpp_plugin.plugin import Plugin as CppPlugin
 
     SPECIFIC_PLUGINS["cpp"] = CppPlugin
 except ImportError:
     logger.info("C++ plugin not available, will use generic")
 
 try:
-    from .dart_plugin import Plugin as DartPlugin
+    from .dart_plugin.plugin import Plugin as DartPlugin
 
     SPECIFIC_PLUGINS["dart"] = DartPlugin
 except ImportError:
     logger.info("Dart plugin not available, will use generic")
 
 try:
-    from .html_css_plugin import Plugin as HtmlCssPlugin
+    from .html_css_plugin.plugin import Plugin as HtmlCssPlugin
 
     SPECIFIC_PLUGINS["html"] = HtmlCssPlugin
     SPECIFIC_PLUGINS["css"] = HtmlCssPlugin
@@ -483,6 +486,17 @@ class PluginFactory:
             return plugin
 
         plugin = None
+
+        if (
+            language not in SPECIFIC_PLUGINS
+            and (module := SPECIFIC_PLUGIN_MODULES.get(language))
+            and not cls._missing_required_extras(language)
+        ):
+            # The import above failed, perhaps because the extra was installed only now.
+            # The generic plugin would store other symbols than a worker (#233).
+            from ..sandbox.worker_main import _find_plugin_class
+
+            SPECIFIC_PLUGINS[language] = _find_plugin_class(importlib.import_module(module))
 
         # Check for language-specific implementation first
         if language in SPECIFIC_PLUGINS:

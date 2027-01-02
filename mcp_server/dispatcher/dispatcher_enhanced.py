@@ -20,6 +20,8 @@ from functools import wraps
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple, Union, cast
 
+from pydantic_core import to_jsonable_python
+
 from ..artifacts.semantic_profiles import mismatch_advice
 from ..client_types import SearchRequestError, validate_search_mode
 from ..config.env_vars import (
@@ -77,6 +79,7 @@ from ..plugins.language_registry import (
 )
 from ..plugins.plugin_factory import PluginFactory, PluginUnavailableError
 from ..plugins.plugin_set_registry import PluginSetRegistry
+from ..plugins.sandboxed_plugin import SandboxedPlugin
 from ..security.path_allowlist import (
     MAX_CANDIDATES,
     configured_roots,
@@ -2995,13 +2998,17 @@ class EnhancedDispatcher:
         any failure outside a staged build, is raised as before.
         """
         try:
-            return cast(Dict[str, Any], plugin.indexFile(path, content))
+            shard = plugin.indexFile(path, content)
         except Exception as exc:
             reason = parse_failure_reason(exc) if ctx.staging is True else None
             if reason is None or self._grammar_unavailable_result(path, exc) is not None:
                 raise
             logger.warning("Could not parse %s (%s); keeping its plain text only", path, reason)
             return {"symbols": [], "chunks": [], PARSE_FAILURE_KEY: reason}
+        if isinstance(plugin, SandboxedPlugin):
+            return cast(Dict[str, Any], shard)
+        # What the envelope of a worker does to it, so that both modes store the same (#233).
+        return cast(Dict[str, Any], to_jsonable_python(shard))
 
     def _grammar_unavailable_result(self, path: Path, exc: BaseException) -> Optional[IndexResult]:
         """Report a plugin failure caused by a missing grammar as ``grammar_unavailable``.
