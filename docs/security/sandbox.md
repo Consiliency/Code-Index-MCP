@@ -74,6 +74,8 @@ request, such as indexing one file, therefore has at least about 20 of the 30
 seconds and never more than 30. On a machine where starting a worker takes more
 than 5 CPU seconds, the share is twice the start, and a request can have less.
 The limit holds for one worker, not for the sum over all workers of a build.
+With `MCP_PLUGIN_SANDBOX_DISABLE=1` there is no such limit and no request deadline:
+a file that its plugin reads for very long holds up the whole build.
 
 A new worker is bound like the old one but has none of the files that the old one
 held in memory. What a plugin returns for a file must therefore not depend on the

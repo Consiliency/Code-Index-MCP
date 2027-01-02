@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import importlib.util
+import importlib
 import logging
 import sqlite3
 import subprocess
 import sys
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -16,8 +17,10 @@ pytest.importorskip("javalang")
 
 from mcp_server.core.parse_failures import files_to_retry  # noqa: E402
 from mcp_server.plugins.java_plugin.plugin import _declarations  # noqa: E402
+from mcp_server.plugins.plugin_factory import REQUIRED_PLUGIN_EXTRAS  # noqa: E402
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin  # noqa: E402
 from mcp_server.storage.sqlite_store import SQLiteStore  # noqa: E402
+from mcp_server.watcher.ref_poller import RefPoller  # noqa: E402
 from tests.test_declared_symbol_names import PADDING, _commit, _server  # noqa: E402
 from tests.test_one_bad_file import no_javalang  # noqa: E402
 
@@ -161,13 +164,8 @@ def test_old_index_gets_the_java_names_with_the_next_sync(server, monkeypatch):
     assert server.manager.recoverable_degraded_languages(server.info()) == {"java"}
 
     # Without the extra no build stores Java files, so a repair would only remove them.
-    find_spec = importlib.util.find_spec
     with monkeypatch.context() as patch:
-        patch.setattr(
-            importlib.util,
-            "find_spec",
-            lambda name, *args: None if name == "javalang" else find_spec(name, *args),
-        )
+        no_javalang(patch)
         with closing(SQLiteStore(server.info().index_path)) as store:
             assert files_to_retry(store.get_coverage_marker()) == {}
 
@@ -315,5 +313,60 @@ def test_an_update_of_another_file_keeps_java_without_the_extra(server, monkeypa
     before = _java_rows(server)
     no_javalang(monkeypatch)
     answer = server.call("reindex", path=str(server.repo / "pad1.py"))
-    assert answer.get("mutation_performed") is True, answer
+    assert "error" not in answer and answer["durable_files"] == 1, answer
     assert _java_rows(server) == before
+
+    # Also in an index that an older version emptied of Java without a notice.
+    (server.repo / "more.py").write_text("def more(): pass\n", encoding="utf-8")
+    _commit(server.repo)
+    assert server.sync().readiness["coverage"]["state"] == "degraded"
+    with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
+        conn.execute("DELETE FROM index_config WHERE config_key = 'grammar_degradation'")
+    answer = server.call("reindex", path=str(server.repo / "pad1.py"))
+    assert "error" not in answer and _java_rows(server) == {}, answer
+
+
+def test_a_running_server_notices_that_the_extra_goes_and_comes_back(server, monkeypatch, tmp_path):
+    """The process has loaded the package. A repair that fails is tried again later."""
+    package = tmp_path / "path" / "loadedextra" / "__init__.py"
+    package.parent.mkdir(parents=True)
+    package.write_text("", encoding="utf-8")
+    monkeypatch.syspath_prepend(package.parents[1])
+    # Beside the real one, which the sandbox workers need again afterwards.
+    monkeypatch.setitem(REQUIRED_PLUGIN_EXTRAS, "java", ("javalang", "loadedextra"))
+    importlib.import_module("loadedextra")
+    manager = server.manager
+    poller = RefPoller(manager.registry, manager, manager.dispatcher, manager.repo_resolver)
+    syncs = []
+    sync = manager.sync_repository_index
+    monkeypatch.setattr(
+        manager, "sync_repository_index", lambda *a, **k: syncs.append(sync(*a, **k)) or syncs[-1]
+    )
+
+    def poll() -> list[str]:
+        syncs.clear()
+        poller._poll_one(server.info())
+        return [result.action for result in syncs]
+
+    assert server.sync().action == "full_index"
+    before = _java_rows(server)
+    package.unlink()
+    (server.repo / "more.py").write_text("def more(): pass\n", encoding="utf-8")
+    _commit(server.repo)
+    assert poll() == ["incremental_update"]
+    coverage = server.call("symbol_lookup", symbol="pick")["coverage"]
+    assert coverage["missing_extras"] == ["loadedextra"] and coverage["recoverable"] is False
+    assert poll() == []
+
+    package.write_text("", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(SandboxedPlugin, "indexFile", lambda *_args: 1 / 0)
+        assert poll() == ["failed"]
+        assert server.info().staleness_reason == "partial_index_failure"
+        assert poll() == []  # Not with every poll ...
+    build, failures, due = poller._failed_builds.pop(server.info().repository_id)
+    assert failures == 1 and due > time.monotonic()
+    poller._failed_builds[server.info().repository_id] = (build, failures, time.monotonic())
+    assert poll() == ["full_index"]  # ... but after the wait.
+    assert _java_rows(server) == before
+    assert poll() == []

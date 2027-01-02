@@ -14,6 +14,7 @@ import os
 import pytest
 from click.testing import CliRunner
 
+from mcp_server.core import parse_failures
 from mcp_server.plugins.language_registry import (
     LANGUAGE_CONFIGS,
     get_grammar_name,
@@ -373,6 +374,8 @@ def test_grammars_check_fails_on_an_unsafe_libs_dir(monkeypatch, tmp_path):
 
 @pytest.fixture
 def fresh_offline_set(monkeypatch):
+    # The ``java`` extra is not what these tests are about, and the gate runs without it.
+    monkeypatch.setattr(parse_failures, "package_installed", lambda _name: True)
     monkeypatch.setattr(grammar_cache, "_offline_grammars", None)
 
 

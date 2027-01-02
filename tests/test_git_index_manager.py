@@ -3069,10 +3069,13 @@ def _git_commit_all(repo: Path, message: str) -> None:
 @pytest.fixture
 def grammar_availability(monkeypatch):
     """Fake which grammars load offline; never touches the pack or the network."""
+    from mcp_server.core import parse_failures
     from mcp_server.plugins.language_registry import get_required_grammars
     from mcp_server.utils import grammar_cache
 
     state = {"missing": set()}
+    # The ``java`` extra is not what these tests are about, and the gate runs without it.
+    monkeypatch.setattr(parse_failures, "package_installed", lambda _name: True)
     monkeypatch.setattr(
         grammar_cache,
         "cached_grammars",

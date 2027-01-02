@@ -420,9 +420,9 @@ tiers above are unchanged by the upgrade.
     indexes only the left-out languages' files through an incremental build
     with an empty change set. Rows, chunk ids and vectors of the other
     languages are untouched, and the chunk identity scheme does not change. An
-    explicit whole-repository `reindex` also restores full coverage. Automatic
-    repair starts only from a `ready` repository, so a repair that fails is not
-    retried on every poll.
+    explicit whole-repository `reindex` also restores full coverage. A repair that
+    fails is not retried on every poll: the ref poller waits longer each time, up
+    to 30 minutes, and then rebuilds the whole index.
   - *Artifacts.* A degraded generation is never uploaded or turned into a
     commit artifact. Restore refuses an artifact that carries the marker, and
     one that lacks any committed file this host would index (an uploader older

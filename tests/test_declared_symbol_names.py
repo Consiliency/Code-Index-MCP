@@ -445,6 +445,8 @@ def test_java_and_every_other_language_are_stored_the_same_without_the_sandbox(
     monkeypatch.setenv("MCP_ENABLE_MULTI_REPO", "false")
     monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "false")
     files = {name: source for name, source, _names in DECLARED.values()} | MORE
+    # Two of each in one folder: nothing of one file may get into the rows of the next.
+    files |= {f"other_{name}": source for name, source in files.items()}
     found = {}
     for mode, disable in (("sandbox", "0"), ("plain", "1")):
         monkeypatch.setenv("MCP_PLUGIN_SANDBOX_DISABLE", disable)
@@ -502,9 +504,9 @@ def test_files_that_leave_with_another_sandbox_setting_are_named(tmp_path, monke
         with caplog.at_level(logging.WARNING):
             assert "notes.txt" not in files_after("0", "one.py")
             assert "notes.txt" in files_after("1", "two.py")
-            assert "leave the index" not in caplog.text
+            assert "left the index" not in caplog.text
             assert "notes.txt" not in files_after("0", "three.py")
-            assert "1 file(s) leave the index" in caplog.text and "notes.txt" in caplog.text
+            assert "1 file(s) left the index" in caplog.text and "notes.txt" in caplog.text
     finally:
         serving.close()
 

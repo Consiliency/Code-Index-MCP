@@ -597,17 +597,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     removed and not kept, because they would soon be out of date. A repository with only
     Java files is refused, and its previous index stays.
   - Once the extra is installed, the next `mcp-index repository sync` indexes the files,
-    without a new commit. A running server does it by itself.
+    without a new commit. A running server does it by itself. If that fails, it tries
+    again after a wait.
   - With `MCP_PLUGIN_SANDBOX_DISABLE=1`, a build failed as soon as a repository had a
     JavaScript, Markdown or plain text file. Now it works, and the files that the sandbox
-    also reads get the same symbols, chunks and text as with it. This holds with
-    `SEMANTIC_SEARCH_ENABLED=true` too, which had replaced some plugins by simpler ones.
+    also reads get the same symbols, chunks and text as with it, unless a variable such
+    as `MARKDOWN_MAX_CHUNK_TOKENS` is set, which sandbox workers do not see.
+    `SEMANTIC_SEARCH_ENABLED=true` no longer replaces some plugins by simpler ones, and Go
+    symbols no longer get the package and imports of files read before them.
     A plugin that does not load now stops the build instead of being replaced.
   - Plain text and 31 more languages are indexed only without the sandbox, as before. When
     you switch it on again, the sync after the next commit removes these files and names
     some of them; before, it failed.
-  - **When upgrading**: if an earlier version has already dropped the Java files, install
-    the extra. They come back with the next commit, or at once with
+  - **When upgrading**: if an earlier version has already dropped the Java files, the
+    index still reports itself as complete until the next commit. Install the extra. The
+    files come back with that commit, or at once with
     `mcp-index repository sync --force-full`.
 - **`symbol_lookup` finds Rust, Swift and Kotlin types by name, and C# names with
   other than English letters** (Consiliency/Code-Index-MCP#218). Most of these

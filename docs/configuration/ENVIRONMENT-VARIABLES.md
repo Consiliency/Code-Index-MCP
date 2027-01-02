@@ -208,14 +208,14 @@ registry from a file names both on stderr.
 ## Plugin Sandbox, Retention and Logging
 
 ### `MCP_PLUGIN_SANDBOX_DISABLE`
-- **Description**: Opt out of plugin sandboxing (disabled=1 means run unsandboxed). Plain text and the languages that the support matrix calls disabled by default are then indexed too; other files are stored as with the sandbox. After a change of the setting, the sync after the next commit, or `mcp-index repository sync --force-full`, adds or removes those files
+- **Description**: Opt out of plugin sandboxing (disabled=1 means run unsandboxed). Plain text and the languages that the support matrix calls disabled by default are then indexed too. Other files are stored as with the sandbox, unless a variable that changes a plugin is set, such as `MARKDOWN_MAX_CHUNK_TOKENS`: sandbox workers do not see it. After a change of the setting, the sync after the next commit, or `mcp-index repository sync --force-full`, adds or removes those files
 - **Type**: Boolean (`0`/`1`)
 - **Default**: `0` (sandbox ON)
 - **Example**:
   ```bash
   export MCP_PLUGIN_SANDBOX_DISABLE=1  # Disable sandbox (not recommended)
   ```
-- **Security**: The sandbox runs each plugin in a separate process, without your environment variables, and guards Python's file, network and SQLite calls. It does not block child processes or native code, so it does not contain a hostile plugin. Only disable it if you fully trust all loaded plugins.
+- **Security**: The sandbox runs each plugin in a separate process, without your environment variables, and guards Python's file, network and SQLite calls. It does not block child processes or native code, so it does not contain a hostile plugin. Without it there is also no time limit for a file. Only disable it if you fully trust all loaded plugins.
 
 ### `MCP_ARTIFACT_RETENTION_COUNT`
 - **Description**: Number of newest releases that `python -m mcp_server.cli retention prune` keeps, whatever their age. Same as `--keep-latest-n`

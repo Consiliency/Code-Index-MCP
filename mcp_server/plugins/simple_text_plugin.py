@@ -84,9 +84,8 @@ class SimpleTextPlugin(IPlugin):
 
         return False
 
-    def indexFile(self, path: str | Path, content: str) -> IndexShard:
+    def indexFile(self, path: Path, content: str) -> IndexShard:
         """Index a text file."""
-        path = Path(path)
         logger.info(f"Indexing text file: {path}")
 
         # Create basic shard as a dict (expected by dispatcher)

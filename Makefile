@@ -416,6 +416,7 @@ agent-gate-local: agent-fast-local agent-lint-local
 		tests/test_repository_readiness.py \
 		tests/test_tool_readiness_fail_closed.py \
 		tests/test_git_index_manager.py \
+		tests/test_git_inventory_publication.py::test_inventory_failure_cannot_advance_old_rows \
 		tests/test_ref_poller_edges.py \
 		tests/test_rename_atomicity.py \
 		tests/test_artifact_download.py \

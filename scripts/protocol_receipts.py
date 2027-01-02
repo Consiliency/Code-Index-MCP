@@ -7808,6 +7808,15 @@ CLAIMS_MATRIX_CORRECTIONS = (
         b'| Type-checker project context is best effort |',
         b'| `.ts` and `.tsx` files, whatever `tsconfig.json` leaves out; its path mappings are not used |',
     ),
+    # A failed repair is tried again after a wait (#233).
+    (
+        b'    explicit whole-repository `reindex` also restores full coverage. Automatic\n'
+        b'    repair starts only from a `ready` repository, so a repair that fails is not\n'
+        b'    retried on every poll.\n',
+        b'    explicit whole-repository `reindex` also restores full coverage. A repair that\n'
+        b'    fails is not retried on every poll: the ref poller waits longer each time, up\n'
+        b'    to 30 minutes, and then rebuilds the whole index.\n',
+    ),
     # Files that a plugin cannot parse no longer fail the build (#208).
     (
         b'    `note`) instead of the bare result list, and a `symbol_lookup` not-found\n'

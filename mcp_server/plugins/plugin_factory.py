@@ -13,7 +13,6 @@ tree-sitter based plugins for languages without specific implementations.
 
 import asyncio
 import importlib
-import importlib.util
 import logging
 import os
 from dataclasses import dataclass
@@ -31,6 +30,7 @@ from typing import (
     Union,
 )
 
+from ..core import parse_failures
 from ..plugin_base import construct_plugin
 from ..storage.sqlite_store import SQLiteStore
 from .generic_treesitter_plugin import GenericTreeSitterPlugin
@@ -271,7 +271,7 @@ class PluginFactory:
         return tuple(
             extra
             for extra in REQUIRED_PLUGIN_EXTRAS.get(language, ())
-            if importlib.util.find_spec(extra) is None
+            if not parse_failures.package_installed(extra)
         )
 
     @staticmethod
