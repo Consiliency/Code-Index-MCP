@@ -305,6 +305,14 @@ def _names(text: str) -> list[tuple[str, str]]:
     [
         # Macros that the grammar would take for a name or a type.
         ("class A_API A;\nclass A_API(1) B {};\n", [("B", "class")]),
+        (
+            "class A_API URL final {};\nstruct MAP final : URL {};\n",
+            [("URL", "class"), ("MAP", "struct")],
+        ),
+        (
+            "URL const& get() {}\nA_API const URL* put() {}\n",
+            [("get", "function"), ("put", "function")],
+        ),
         ("struct FOO bar;\nstruct FOO *baz(int a);\n", [("baz", "function")]),
         ("BOOL\nrun(int a);\nDWORD stop(int a);\n", [("run", "function"), ("stop", "function")]),
         ("A_API A::A(int a) : b(a) {}\n", [("A::A", "constructor")]),
