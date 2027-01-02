@@ -37,7 +37,7 @@ support tiers in `docs/SUPPORT_MATRIX.md` and record untested combinations.
 - ✅ Docker support and build system
 
 ### What's Recently Implemented
-- ✅ C++ and HTML/CSS plugins with Tree-sitter; Dart plugin with regular expressions
+- ✅ C++, HTML/CSS and Dart plugins with Tree-sitter
 - ✅ Advanced metrics collection with Prometheus
 - ✅ Security layer with JWT authentication (FastAPI only; STDIO has the optional `handshake`)
 - ✅ Comprehensive testing framework with parallel execution

@@ -550,9 +550,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     found as `square` and `Shape.square`.
   - Words in comments and texts, calls, keywords and local variables are no symbols any
     more.
-  - Some kinds changed: `main_function` and `private_function` are `function`, and a
-    class that extends `State` is a `state`, no longer a `widget`. An extension without a
-    name is no symbol. It was called `ExtensionOn` and its type.
+  - Some kinds changed. `main_function` and `private_function` are `function`. A class
+    that extends `State` is a `state`, no longer a `widget`. A class is a `widget` only if
+    the name of the type it extends ends with `Widget`: one that extends `HookWidgetBase`
+    is a `class`. Only `initState` and `dispose` of a widget or a `State` are a
+    `lifecycle_method`, and only their `build` is a `build_method`. Others, such as
+    `initData`, are a `method`.
+  - An extension without a name is no symbol. It was called `ExtensionOn` and its type.
+  - With semantic search on and the plugin sandbox off, Dart files are indexed too. The
+    plugin for this case could not start.
   - Enum constants, the field of an extension type, and the constructor and fields in a
     Dart 3.13 class header are no symbols. Their text is searched.
   - **When upgrading**, run `mcp-index repository sync`. It reads the Dart files of an

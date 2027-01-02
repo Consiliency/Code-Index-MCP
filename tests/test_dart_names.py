@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import importlib
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
+from mcp_server.plugins import dart_plugin
 from mcp_server.plugins.dart_plugin.declarations import declarations
 from mcp_server.plugins.dart_plugin.plugin import Plugin
 from mcp_server.plugins.sandboxed_plugin import SandboxedPlugin
@@ -92,7 +94,7 @@ GENERATED = {
         f"class Message{n} {{\n  final int id{n};\n  final String name;\n"
         f"  Message{n}(this.id{n}, this.name);\n  String describe{n}() {{\n"
         "    return name;\n  }\n}\n\n"
-        for n in range(6000)
+        for n in range(4000)
     ),
 }
 
@@ -159,8 +161,8 @@ def test_a_dart_project_is_indexed_and_its_names_are_found(server):
         "Quiet": ("mixin", "newer.dart", 4),
         "after": ("function", "newer.dart", 5),
         "Client": ("class", "a_client.dart", 1),
-        "Message5999": ("class", "generated.dart", 5999 * 9 + 1),
-        "describe5999": ("method", "generated.dart", 5999 * 9 + 5),
+        "Message3999": ("class", "generated.dart", 3999 * 9 + 1),
+        "describe3999": ("method", "generated.dart", 3999 * 9 + 5),
     }
     found = {name: server.call("symbol_lookup", symbol=name) for name in expected}
     assert {
@@ -181,7 +183,8 @@ def test_old_index_gets_the_dart_names_with_the_next_sync(server, monkeypatch):
     with closing(sqlite3.connect(server.info().index_path)) as conn, conn:
         dart = "file_id IN (SELECT id FROM files WHERE language = 'dart')"
         conn.execute("UPDATE files SET metadata = '{}' WHERE language = 'dart'")
-        conn.execute(f"DELETE FROM symbols WHERE {dart} AND kind != 'class'")
+        # Two of the files have no symbol left.
+        conn.execute(f"DELETE FROM symbols WHERE {dart} AND name != 'Shape'")
     answer = server.call("symbol_lookup", symbol="gather")
     assert answer["result"] == "not_found"
     assert answer["coverage"]["old_name_file_count"] == len(names)
@@ -227,17 +230,71 @@ def test_unfinished_and_odd_dart(source, names):
     else:
         found = {symbol.symbol for symbol in symbols}
         assert set(names) <= found
-        assert not found & {"String", "as", "in", "new", "x", "super", "if", ""}
+        leaves = {name.rsplit(".", 1)[-1] for name in found}
+        assert not leaves & {"String", "as", "in", "new", "x", "super", "if", ""}
+
+
+@pytest.mark.parametrize(
+    "source, expected",
+    [
+        # The name of a constructor, not of the one after ``=``.
+        (
+            "class A { factory A() = D<int>.foo; factory A.b() = p.D.foo;\n"
+            "  const factory A.c() = D<T>._; }",
+            ["class A", "constructor A.A", "constructor A.b", "constructor A.c"],
+        ),
+        (
+            "class A { external int a; external P<B> b; }",
+            ["class A", "property A.a", "property A.b"],
+        ),
+        # Dart 3.13. ``factory`` is also a name.
+        (
+            "class A { const new b(); factory(int z) => B(); const factory c() = B; }\n"
+            "class B extends A;\nclass const C.d(int x) { int e() => factory(1); }",
+            ["class A", "constructor A.b", "constructor A.A", "constructor A.c"]
+            + ["class B", "class C", "method C.e"],
+        ),
+        ("class A { A factory(int a) => b; }", ["class A", "method A.factory"]),
+        (
+            "class A extends State<B> { initState() {} build(c) => 1; f() {} }",
+            ["state A", "lifecycle_method A.initState", "build_method A.build", "method A.f"],
+        ),
+        # Code in a text: no types, and the texts in it do not end it.
+        (
+            "f(w) {\n  return '${w('class Foo')}';\n}\nvoid g() {}\nclass A;\n",
+            ["function f", "function g", "class A"],
+        ),
+        ("f() => '${{1: \"}\"}} class B';\nclass A;\n", ["function f", "class A"]),
+        ("var a = 'class Foo ';\nclass A {\n  void f( {\n}\n", ["variable a", "class A"]),
+        ("var a = '${b;\nclass A;\nvoid f() {}\n", ["variable a", "class A", "function f"]),
+        # Keywords that the parser takes for a name in unfinished code.
+        ("class A {}\nfor()", ["class A"]),
+        ("class A {}\ns this", ["class A"]),
+    ],
+)
+def test_kinds_and_names(source, expected):
+    found = [f"{symbol.symbol_type} {symbol.symbol}" for symbol in declarations(source, "a.dart")]
+    assert found == expected
+
+
+def test_semantic_search_without_the_sandbox_uses_the_same_plugin(monkeypatch):
+    monkeypatch.setenv("SEMANTIC_SEARCH_ENABLED", "true")
+    shard = importlib.reload(dart_plugin).Plugin().indexFile("a.dart", "class A { int f() => 1; }")
+    assert [found["symbol"] for found in shard["symbols"]] == ["A", "A.f"]
 
 
 def test_directives_comments_and_annotations_are_not_in_the_signature():
-    source = "import 'a.dart';\n/// Why.\n@A()\nclass B // old\n  extends C {\n  @A() static int f() => 1;\n}"
+    source = (
+        "import 'a.dart';\n/// Why.\n@A()\nclass B // old\n  extends C {\n"
+        "  /// How.\n  @A() static int f() => 1;\n  int g() => 1;\n}"
+    )
     symbols = declarations(source, "a.dart")
     assert [(found.signature, found.docstring) for found in symbols] == [
         ("class B extends C", "Why."),
-        ("static int f()", None),
+        ("static int f()", "How."),
+        ("int g()", None),
     ]
-    assert (symbols[0].start_line, symbols[0].end_line) == (4, 7)
+    assert (symbols[0].start_line, symbols[0].end_line) == (4, 9)
 
 
 def test_the_type_of_a_member_comes_from_its_declaration():

@@ -50,15 +50,28 @@ _RESERVED = frozenset(
     "while with".split()
 )
 
-#: Comments and texts. An unfinished one goes to the end of the file, so that no search
+#: Comments and raw texts. An unfinished one goes to the end of the file, so that no search
 #: starts again for it.
-_TEXTS = re.compile(
+_RAW = (
     r"//[^\n]*|/\*.*?(?:\*/|\Z)"
     r"|(?<![\w$])r(?:'''.*?(?:'''|\Z)|\"\"\".*?(?:\"\"\"|\Z)|'[^'\n]*'?|\"[^\"\n]*\"?)"
-    r"|'''(?:[^\\]|\\.)*?(?:'''|\Z)|\"\"\"(?:[^\\]|\\.)*?(?:\"\"\"|\Z)"
+)
+#: The same and other texts, without a look at the texts in a ``${...}``.
+_TEXTS = re.compile(
+    _RAW + r"|'''(?:[^\\]|\\.)*?(?:'''|\Z)|\"\"\"(?:[^\\]|\\.)*?(?:\"\"\"|\Z)"
     r"|'(?:[^'\\\n]|\\.)*'?|\"(?:[^\"\\\n]|\\.)*\"?",
     re.DOTALL,
 )
+_QUOTES = ("'''", '"""', "'", '"')
+#: What can come next in code, in a ``${...}``, and after each kind of quote.
+_NEXT = {
+    "": re.compile("|".join((_RAW, *_QUOTES)), re.DOTALL),
+    "{": re.compile("|".join((_RAW, *_QUOTES, "[{}]")), re.DOTALL),
+    **{
+        quote: re.compile(rf"\\.|\$\{{|{quote}" + (r"|\n" if len(quote) == 1 else ""), re.DOTALL)
+        for quote in _QUOTES
+    },
+}
 #: The start of a type, or a character that matters in the line up to its body.
 _HEADER_PARTS = re.compile(
     r"(?<![\w$.])(?P<kind>class|enum|mixin|extension[ \t]+type|extension)[ \t]+"
@@ -67,22 +80,48 @@ _HEADER_PARTS = re.compile(
     r"|(?<=[\w$>])\.[\w$]+(?=\()"
     r"|[][(){}<>;=]"
 )
+#: The constructors of Dart 3.13 ``const new named()`` and ``factory(int a) => ...``.
+_CONSTRUCTOR_PARTS = re.compile(
+    r"const[ \t]+(?=new[ \t]+\w)"
+    r"|(?<=[{};])\s*(?:const\s+)?factory(?=[ \t]*\([^();]*\)\s*(?:=|\{))"
+)
 
 
 def _without_texts(source: str) -> str:
-    return _TEXTS.sub(lambda text: re.sub(r"[^\n]", " ", text[0]), source)
+    """The code without comments and texts, which can hold code that holds texts."""
+    parts: List[str] = []
+    inside: List[str] = []  # The open quotes and braces.
+    start = at = done = 0
+    while found := _NEXT[inside[-1] if inside else ""].search(source, at):
+        text, at = found[0], found.end()
+        if not inside:
+            start = found.start()
+        if text in _QUOTES and not (inside and inside[-1] == text):
+            inside.append(text)
+        elif text in {"{", "${"}:
+            inside.append("{")
+        elif inside and (text in _QUOTES or text in "}\n"):
+            inside.pop()
+        if not inside:
+            parts += [source[done:start], re.sub(r"[^\n]", " ", source[start:at])]
+            done = at
+    # After a text without an end: each line for itself.
+    return "".join(parts) + _TEXTS.sub(lambda t: re.sub(r"[^\n]", " ", t[0]), source[done:])
 
 
-def _with_older_headers(source: str) -> Tuple[str, List[Tuple[str, str, int]]]:
-    """Write the type headers of Dart 3.13 as the grammar knows them, on the same lines.
+def _with_older_syntax(source: str) -> Tuple[str, List[Tuple[str, str, int]]]:
+    """Write what is new in Dart 3.13 as the grammar knows it, on the same lines.
 
     The grammar knows neither ``class A extends B;`` nor constructors in the header, such
-    as ``class const A.named(final int x) { ... }``. Also returns kind, name and line of
-    every type.
+    as ``class const A.named(final int x) { ... }``, nor those of ``_CONSTRUCTOR_PARTS``.
+    Also returns kind, name and line of every type.
     """
     edits: List[Tuple[int, int, str]] = []
     types: List[Tuple[str, str, int]] = []
     plain = _without_texts(source)
+    for part in _CONSTRUCTOR_PARTS.finditer(plain):
+        new = part.end() if part[0].endswith("factory") else None
+        edits.append((new, new, " new") if new else (part.start(), part.end(), ""))
     line, counted = 1, 0
     header, group, angles, depth = False, None, 0, 0
     for part in _HEADER_PARTS.finditer(plain):
@@ -119,7 +158,7 @@ def _with_older_headers(source: str) -> Tuple[str, List[Tuple[str, str, int]]]:
                 edits.append((start, end, "{}"))
             header = False
     parts, last = [], 0
-    for start, end, new in edits:
+    for start, end, new in sorted(edits):
         parts += [source[last:start], new]
         last = end
     return "".join(parts) + source[last:], types
@@ -174,6 +213,10 @@ def _class_kind(node: Any) -> str:
     return "abstract_class" if _first(node, "abstract") is not None else "class"
 
 
+def _method_kind(name: str, scope: str) -> str:
+    return _FLUTTER_METHODS.get(name, "method") if scope in {"widget", "state"} else "method"
+
+
 def _callable(node: Any, owner: str, scope: str) -> Optional[Tuple[str, str, Any]]:
     """Kind, name and node of the name of a function or member."""
     if node.type == "operator_signature":
@@ -186,14 +229,20 @@ def _callable(node: Any, owner: str, scope: str) -> Optional[Tuple[str, str, Any
             sign.append(_text(child))
         return ("operator", "".join(sign), after[0]) if sign else None
     if node.type in _CONSTRUCTORS:
-        names = [child for child in node.children if child.type == "identifier"]
+        names = []
+        for child in node.children:
+            if child.type == "formal_parameter_list":
+                break  # After it, ``= Other.named`` can follow.
+            names += [child] if child.type == "identifier" else []
         if not names:
             return None
         first, last = _text(names[0]), _text(names[-1])
         if first in {owner, "new"} or "factory" in node.type:
             return "constructor", last if last != "new" else owner, names[-1]
         # ``call() {}`` without a type looks like a constructor to the grammar.
-        return ("method", last, names[-1]) if len(names) == 1 and not node.has_error else None
+        if len(names) > 1 or node.has_error:
+            return None
+        return _method_kind(last, scope), last, names[0]
     found = node.child_by_field_name("name")
     if found is None:
         return None
@@ -208,9 +257,7 @@ def _callable(node: Any, owner: str, scope: str) -> Optional[Tuple[str, str, Any
         return "function", name, found
     if _text(node.children[0]) == "new":  # ``new named(int a);`` of Dart 3.13
         return "constructor", name, found
-    if scope in {"widget", "state"}:
-        return _FLUTTER_METHODS.get(name, "method"), name, found
-    return "method", name, found
+    return _method_kind(name, scope), name, found
 
 
 def _documentation(comments: List[str]) -> Optional[str]:
@@ -238,7 +285,7 @@ def declarations(source: str, file_path: str) -> List[SymbolDefinition]:
     """
     source = source.replace("\0", " ")  # The parser takes a NUL for the end of the file.
     # Before the first look at the tree: the parser needs very long for many errors.
-    source, types = _with_older_headers(source)
+    source, types = _with_older_syntax(source)
     root = _parse(source)
     data = source.encode("utf-8")
     symbols: List[SymbolDefinition] = []
@@ -290,7 +337,7 @@ def declarations(source: str, file_path: str) -> List[SymbolDefinition]:
                 if kind == "class":
                     kind = _class_kind(child)
                 name = _text(found) if found is not None else ""
-                if name and name not in _RESERVED:
+                if name:
                     first = next(
                         part
                         for part in child.children
@@ -311,9 +358,14 @@ def declarations(source: str, file_path: str) -> List[SymbolDefinition]:
                     kind, name, found = called
                     signature = data[start : child.end_byte]
                     current = [add(found, name, kind, owner, signature)]
-            elif scope != "code" and child.type in _VARIABLES:
+            elif scope != "code" and (
+                child.type in _VARIABLES
+                # ``external int a;`` in a type
+                or child.type == "identifier"
+                and child.parent.type == "declaration"
+            ):
                 kind = "property"
-                for variable in child.children:
+                for variable in child.children or [child]:
                     found = (
                         variable
                         if variable.type == "identifier"

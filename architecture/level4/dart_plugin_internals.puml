@@ -28,16 +28,12 @@ package "mcp_server.plugins.dart_plugin" <<Component>> {
         +search(query: str, opts: SearchOpts | None) -> Iterable[SearchResult]
         +get_indexed_count() -> int
         -_preindex() -> None
-        -_extract_dart_symbols(content: str, file_id: Optional[int]) -> List[Dict]
-        -_extract_imports(content: str) -> List[Dict[str, str]]
-        -_extract_class(match: re.Match, content: str, file_id: Optional[int]) -> Dict
-        -_extract_class_members(class_body: str, class_name: str, start_line: int, file_id: Optional[int]) -> List[Dict]
-        -_extract_enum(match: re.Match, content: str, file_id: Optional[int]) -> Dict
-        -_extract_function(match: re.Match, content: str, file_id: Optional[int]) -> Dict
-        -_parse_function_signature(declaration: str) -> Tuple[str, str, str]
-        -_count_lines(text: str, end_pos: int) -> int
-        -_is_flutter_widget(class_name: str, extends_clause: str) -> bool
-        -_is_state_class(class_name: str, extends_clause: str) -> bool
+        -_extract_all_symbols(content: str, file_path: str) -> List[SymbolDefinition]
+        -_extract_flutter_widgets(content: str) -> List[SymbolDefinition]
+        -_extract_symbols_legacy(content: str, symbols: List[Dict], imports: List[Dict], exports: List[Dict]) -> None
+        -_extract_imports_legacy(content: str) -> List[Dict]
+        -_extract_exports_legacy(content: str) -> List[Dict]
+        -_resolve_symbol_type(symbol: str, context: Dict) -> Optional[str]
     }
     
     ' ========================================
