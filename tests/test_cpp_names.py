@@ -313,6 +313,7 @@ def _names(text: str) -> list[tuple[str, str]]:
             "URL const& get() {}\nA_API const URL* put() {}\n",
             [("get", "function"), ("put", "function")],
         ),
+        ("URL volatile* see() {}\n", [("see", "function")]),
         ("struct FOO bar;\nstruct FOO *baz(int a);\n", [("baz", "function")]),
         ("BOOL\nrun(int a);\nDWORD stop(int a);\n", [("run", "function"), ("stop", "function")]),
         ("A_API A::A(int a) : b(a) {}\n", [("A::A", "constructor")]),
