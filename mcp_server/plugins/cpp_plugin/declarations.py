@@ -49,31 +49,69 @@ _CONDITION = re.compile(
 )
 _NO_CPP = re.compile(rb"!\s*defined\s*\(?\s*__cplusplus\b")
 
+#: What a macro or ``noexcept`` has in parentheses, a macro, and an attribute.
+_PARTS = {
+    b"args": rb"\((?:[^()]|\((?:[^()]|\([^()]*+\))*+\))*+\)",
+    b"word": rb"[A-Z_][A-Z0-9_]++",
+    b"attribute": rb"\[\[[^\[\]]*+\]\]",
+}
+_PARTS[b"macro"] = rb"%(word)s(?:[ \t]*+%(args)s)?+" % _PARTS
 #: Macros that the grammar takes for a name or a type, so that it misses what follows:
-#: alone on a line (``FOO_NAMESPACE_BEGIN``) or before a declaration (``FOO_API void run()``),
-#: unless it can be a type or the last name in a list; in ``class FOO_API Foo {``; in
-#: ``void FOO_CALL run() FOO_NOEXCEPT;`` and ``int a GUARDED_BY(b);``. ``A::~A() = default;``
-#: outside the class is a calculation for the grammar, and ``{}`` instead is none.
+#: alone on a ``line`` (``FOO_NAMESPACE_BEGIN``), unless that can be the type of a function or
+#: the last name in a list; with ``values`` that no function has (``FOO(int, 0);``); ``first``
+#: in a declaration (``FOO_API void run()``), unless it can be the type; before and after the
+#: name in ``class FOO_API Foo FOO_FINAL {``; ``last`` after the parameters (``void run() const
+#: FOO_LOCKS(a);``); in ``void FOO_CALL run()`` and ``int a GUARDED_BY(b);``.
+#: ``T Foo::*run()`` has an error in the grammar. ``A::~A() = default;`` outside the class is a
+#: calculation for it, and ``{}`` instead is none.
 #: No two neighbouring parts match the same character, so the cost grows in line with the file.
 _MACROS = re.compile(
-    rb"""^[ \t]*+(?P<first>[A-Z_][A-Z0-9_]++(?:[ \t]*\([^()\n]*+\))?)(?:
-        [ \t\r]*+$(?=\s*+(?!\w++\s*+\()[\w\[~])
-        | [ \t]++(?=template\b | ~\w
-            | (?:const[ \t]++)?(?!(?:operator|const|volatile|WINAPI|APIENTRY|CALLBACK)\b)[\w:]++
-              (?:<(?:[^<>;{}]|<(?:[^<>;{}]|<[^<>;{}]*+>)*+>)*+>)?[*& \t]++\w
-            | (?:\w+::)*(?P<owner>\w+)(?:<[^<>;{}()\n]*+>)?::~?(?P=owner)[ ]?\()
-    )
-    | \b(?:class|struct|union|enum)(?P<name>(?:\s++[A-Z_][A-Z0-9_]*+(?:\([^()]*+\))?){1,4})
-      (?=\s++(?!final\b)[A-Za-z_]\w*+\s*+(?:final\s*+)?[:{<])
-    | \)(?P<last>(?:\s*+\b[A-Z_][A-Z0-9_]++(?:\([^()]*+\))?){1,4})(?=\s*+[;{])
-    | \b(?:auto|bool|char|double|float|int|void)[*& \t]++(?P<call>[A-Z_][A-Z0-9_]++)
+    rb"""^[ \t]*+(?P<line>%(word)s
+        (?:[ \t]*+%(args)s(?=[ \t\r]*+$\s*+[\w\[~}])
+          | (?:[ \t]++%(word)s)*+(?=[ \t\r]*+$\s*+(?:operator\s++\w
+              | (?!\w++\s*+\(|operator\b)[\w\[~]
+              | %(word)s[ \t]*+%(args)s[ \t\r]*+$(?!\s*+\{)))))
+    | ^[ \t]*+(?P<values>%(word)s\((?:[^(),=]*+,)++\s*+(?:-?\d[\w.]*+)?\s*+\)[ \t]*+;)
+    | ^[ \t]*+(?:(?:(?:constexpr|extern|friend|inline|static|virtual)\b|%(attribute)s)[ \t]++)*+
+      (?P<first>%(macro)s(?:[ \t]++%(macro)s){0,3})[ \t]++(?=(?:%(attribute)s[ \t]*+)*+
+        (?:template\b | ~\w
+          | (?:const[ \t]++)?(?!(?:operator|const|volatile|WINAPI|APIENTRY|CALLBACK)\b)[\w:]++
+            (?:<(?:[^<>;{}]|<(?:[^<>;{}]|<[^<>;{}]*+>)*+>)*+>)?
+            (?:[*& \t]++|(?<![A-Z0-9_])[*&\s]++)\w
+          | (?:\w+::)*(?P<owner>\w+)(?:<[^<>;{}()\n]*+>)?::~?(?P=owner)[ ]?\())
+    | \b(?:class|struct|union|enum(?:\s++(?:class|struct))?+)\b
+      (?P<before>(?:\s++[A-Z_][A-Z0-9_]*+(?:\([^()]*+\))?){0,4})
+      (?:(?=\s++(?:%(attribute)s\s*+)*+(?!final\b)[A-Za-z_]\w*+\s*+(?:final\s*+)?[:{<])
+        | \s++(?:%(attribute)s\s*+)*+(?=[A-Z0-9_]*+[a-z])\w++
+          (?P<after>\s++%(word)s(?:\([^()]*+\))?)(?=\s*+[:{]))
+    | \)(?P<last>(?:\s*+(?:&&? | (?:const|volatile|override|final|mutable)\b
+          | (?:noexcept|throw|%(word)s)\b(?:\s*+%(args)s)?+)){0,8}+)
+      (?:\s*+(?P<default>=\s*+default)(?=\s*+;)
+        | (?=\s*+(?:[;{] | =\s*+(?:0|delete)\s*+; | requires\b
+              | :(?!:)\s*+[\w:]++(?:<[^<>;{}()]*+>)?\s*+[({])
+            | \s++->))
+    | \b(?:auto|bool|char|double|float|int|void)[*& \t]++(?P<call>%(word)s)
       (?=[ \t]++[\w:~]++[ ]?\()
     | \b(?P<windows>WINAPI|APIENTRY|CALLBACK)(?=[ \t]++\w++[ ]?\()
-    | (?P<guard>\b(?:[A-Z]++_)*(?:GUARDED_BY|ACQUIRED_(?:AFTER|BEFORE))\((?:[^();]|\([^();]*+\))*+\))
-    | \)\s*+(?:noexcept\s*+)?(?P<default>=\s*+default)(?=\s*+;)""",
+    | (?<=[\w>][ ])(?P<member>(?:\w++::)++)(?=\*\w++[ ]?\()
+    | (?P<guard>\b(?:[A-Z]++_)*(?:GUARDED_BY|ACQUIRED_(?:AFTER|BEFORE))
+      \((?:[^();]|\([^();]*+\))*+\))
+    """ % _PARTS,
     re.VERBOSE | re.MULTILINE,
 )
-
+#: The macros in ``last``, which has other words too.
+_LAST = re.compile(rb"\b(?:(?:noexcept|throw)|(?P<macro>%(word)s))\b(?:\s*+%(args)s)?+" % _PARTS)
+#: Directives that the grammar cannot read there: ``class Foo``, ``#ifndef BAR``,
+#: ``: public Foo``, ``#endif`` and ``{``, each on its line, and ``#if __has_include(<a>)``.
+_DIRECTIVES = re.compile(
+    rb"""^(?P<start>[ \t]*+\#[ \t]*+if[^\n]*+)\s*+[:,][^\#{};]*+
+      (?P<end>\#[ \t]*+endif[^\n]*+)(?=\s*+\{)
+    | (?:has_include|HAS_INCLUDE)(?:_next)?[ \t]*+\([ \t]*+(?P<include><[^<>\n]*+>)""",
+    re.VERBOSE | re.MULTILINE,
+)
+#: So are ``#define`` and ``#include "values.def"`` between the values of an enum.
+_ENUM_BODY = re.compile(rb"\benum\b[^;{}()]{0,200}\{([^{}]*+)\}")
+_IN_ENUM = re.compile(rb"#\s*(?:define|include|undef)\b")
 #: ``\w`` knows only ASCII in bytes, and ``größe`` is a name too.
 _LETTERS = bytes(range(128)) + b"x" * 128
 
@@ -179,10 +217,24 @@ def is_cpp_header(content: str) -> bool:
 
 def macro_spans(content: str) -> List[Tuple[str, int, int]]:
     """Which macro it is, where it starts and where it ends."""
-    spans = []
-    for found in _MACROS.finditer(_code(content)):
-        part = next(name for name, text in found.groupdict().items() if text and name != "owner")
-        spans.append((part, *found.span(part)))
+    source, code, spans = _ascii(content), _code(content), []
+    for found in _DIRECTIVES.finditer(source):
+        spans += [(part, *found.span(part)) for part, text in found.groupdict().items() if text]
+    for body in _ENUM_BODY.finditer(code):
+        for found in _NO_CODE.finditer(source, *body.span(1)):
+            if found["directive"] and _IN_ENUM.match(found["directive"]):
+                spans.append(("directive", *found.span()))
+    for found in _MACROS.finditer(code):
+        for part, text in found.groupdict().items():
+            if not text or part == "owner":
+                continue
+            start, end = found.span(part)
+            if part != "last":
+                spans.append((part, start, end))
+                continue
+            for word in _LAST.finditer(text):
+                if word["macro"]:
+                    spans.append((part, start + word.start(), start + word.end()))
     return spans
 
 
@@ -190,7 +242,8 @@ def parse(parser: Parser, content: str) -> Tree:
     """The syntax tree, without the macros that hide declarations. All positions stay."""
     source = bytearray(content.encode("utf-8"))
     for part, start, end in macro_spans(content):
-        source[start:end] = _blank(source[start:end])
+        # ``__has_include()`` is an error, ``__has_include(name)`` is none.
+        source[start:end] = b"x" * (end - start) if part == "include" else _blank(source[start:end])
         if part == "default":
             source[start : start + 2] = b"{}"
     return parser.parse(bytes(source))
@@ -214,6 +267,10 @@ class _Scope(NamedTuple):
         return _Scope(prefix if len(prefix) <= _MAX_PREFIX else self.prefix, owner)
 
 
+def _shortened(text: str) -> str:
+    return text if len(text) <= _MAX_SIGNATURE else f"{text[:_MAX_SIGNATURE]}..."
+
+
 class _Source:
     """The text of a tree."""
 
@@ -224,8 +281,7 @@ class _Source:
         """As in a signature: on one line, without comments and not too long."""
         end = min(end, start + 4 * _MAX_SIGNATURE) - self._offset
         text = self._text[start - self._offset : end].decode("utf-8", "replace")
-        text = " ".join(_COMMENTS.sub(lambda found: found[1] or " ", text).split())
-        return text if len(text) <= _MAX_SIGNATURE else f"{text[:_MAX_SIGNATURE]}..."
+        return _shortened(" ".join(_COMMENTS.sub(lambda found: found[1] or " ", text).split()))
 
     def type_text(self, node: Optional[Node]) -> str:
         """A type without its body."""
@@ -336,18 +392,13 @@ def _without_arguments(name: str) -> str:
     return name.split("<", 1)[0].rsplit("::", 1)[-1].strip()
 
 
-def _type_name(name_node: Node) -> str:
-    """One line for ``Foo<A,\\n B>`` too."""
-    return " ".join(node_text(name_node).split())
-
-
-def _type(node: Node, scope: _Scope) -> Iterator[Dict[str, Any]]:
+def _type(node: Node, scope: _Scope, source: _Source) -> Iterator[Dict[str, Any]]:
     """A class, struct, union or enum, and the values of an enum."""
     name_node = node.child_by_field_name("name")
     body = node.child_by_field_name("body")
     if name_node is None or (body is None and not scope.alone):
         return
-    name = _type_name(name_node)
+    name = source.whole(name_node)  # ``Foo<A, B>`` can have several lines and comments.
     more: Dict[str, Any] = {} if body is not None else {SECONDARY_KEY: True}
     if node.type == "enum_specifier":
         scoped = any(child.type in ("class", "struct") for child in node.children)
@@ -361,14 +412,16 @@ def _type(node: Node, scope: _Scope) -> Iterator[Dict[str, Any]]:
                 yield _symbol(child, full, "enumerator", text, **{SECONDARY_KEY: True})
         return
     bases = [
-        node_text(base)
+        source.whole(base)
         for child in node.children
         if child.type == "base_class_clause"
         for base in child.named_children
         if base.type in ("type_identifier", "qualified_identifier")
     ]
     kind = _TYPES[node.type]
-    signature = f"{scope.template}{kind} {name}" + (f" : {', '.join(bases)}" if bases else "")
+    signature = f"{scope.template}{kind} {name}" + (
+        f" : {_shortened(', '.join(bases))}" if bases else ""
+    )
     more["is_template"] = bool(scope.template)
     yield _symbol(node, scope.full(name), kind, signature, **more)
 
@@ -380,6 +433,30 @@ def _alias(
     # ``typedef struct Foo Foo;`` and ``using Foo = Bar::Foo;`` lead to the type of that name.
     more = {SECONDARY_KEY: True} if name in re.findall(r"\w+", type_text) else {}
     return _symbol(node, scope.full(name), kind, signature, **more)
+
+
+def _swallowed(body: Node) -> List[Node]:
+    """The definitions in a body that cannot be one of a function.
+
+    The grammar takes a class for a function if it cannot read its first line, and ends a
+    function too late if it loses its place in it. No function has others in it, or templates.
+    """
+    inside, found, types = list(body.named_children), [], []
+    for child in inside:
+        if child.type.startswith("preproc_"):
+            inside.extend(child.named_children)
+        elif child.type in ("namespace_definition", "template_declaration"):
+            found.append(child)
+        elif child.type == "function_definition":
+            # ``FOR_EACH(a, b) {}`` is none.
+            if child.child_by_field_name("type") is not None or any(
+                part.type in ("explicit_function_specifier", "field_initializer_list", "virtual")
+                for part in child.children
+            ):
+                found.append(child)
+        elif child.type in _TYPES or child.type == "enum_specifier":
+            types.append(child)
+    return sorted(found + types, key=lambda child: child.start_byte) if found else []
 
 
 def _members(
@@ -425,12 +502,9 @@ def declarations(root: Node, *, variables: bool = False) -> List[Dict[str, Any]]
         kind, inside = node.type, node.named_children
         name_node, type_node = node.child_by_field_name("name"), node.child_by_field_name("type")
         body = node.child_by_field_name("body")
-        if kind in (
-            "alias_declaration",
-            "compound_statement",
-            "concept_definition",
-            "initializer_list",
-        ):
+        if kind == "compound_statement":
+            inside = _swallowed(node)
+        elif kind in ("alias_declaration", "concept_definition", "initializer_list"):
             inside = []
             if kind == "concept_definition" and name_node is not None:
                 signature = scope.template + source.whole(node)
@@ -451,12 +525,12 @@ def declarations(root: Node, *, variables: bool = False) -> List[Dict[str, Any]]
                 namespaces.update(name.split("::"))
                 scope = scope.inside(name)
         elif kind in _TYPES or kind == "enum_specifier":
-            found.extend(_type(node, scope))
+            found.extend(_type(node, scope, source))
             inside = [] if body is None or kind == "enum_specifier" else body.named_children
             if name_node is None:
                 scope = _Scope(scope.prefix, scope.owner or "")
             else:
-                name = _type_name(name_node)
+                name = source.whole(name_node)
                 scope = scope.inside(name, _without_arguments(name))
         elif kind == "type_definition":
             text, signature = source.type_text(type_node), source.whole(node)
@@ -468,7 +542,7 @@ def declarations(root: Node, *, variables: bool = False) -> List[Dict[str, Any]]
             scope = scope._replace(alone=False)
         elif kind in ("declaration", "field_declaration", "function_definition"):
             found.extend(_members(node, scope, namespaces, variables, source))
-            inside = [] if type_node is None else [type_node]
+            inside = [part for part in (type_node, body) if part is not None]
             alone = node.child_by_field_name("declarator") is None
             bodied = type_node is not None and type_node.child_by_field_name("body") is not None
             scope = scope._replace(alone=alone, template=scope.template if bodied else "")

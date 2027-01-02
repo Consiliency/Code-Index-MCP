@@ -419,6 +419,9 @@ def test_symbol_lookup_finds_declarations_by_name(built, language):
 MORE = {
     "view.jsx": "export const Row = () => <p>hi</p>;\nclass Grid { draw() {} }\n",
     "util.mjs": "import { Row } from './view.jsx';\nexport function helper() {}\n",
+    "shape.h": "#pragma once\nnamespace ui {\nclass UI_API Oval final {\n public:\n  int area() const UI_PURE;\n"
+    "};\n}\n",
+    "plain.h": "struct point { int x; };\nint area(struct point p);\n",
     "long.md": "---\ntitle: Long\n---\n# Long\n\n"
     + "".join(f"## Part {n}\n\n{'many words here ' * 60}\n\n" for n in range(4))
     + "```python\nprint(1)\n```\n\n- one\n- two\n",
@@ -466,7 +469,10 @@ def test_java_and_every_other_language_are_stored_the_same_without_the_sandbox(
             answers = [
                 server.call(tool, **arguments)
                 for tool, arguments in (
-                    *(("symbol_lookup", {"symbol": name}) for name in ("Panel", "Grid", "Long")),
+                    *(
+                        ("symbol_lookup", {"symbol": name})
+                        for name in ("Panel", "Grid", "Oval", "Long")
+                    ),
                     *(("search_code", {"query": word}) for word in ("helper", "words", "Shape")),
                 )
             ]

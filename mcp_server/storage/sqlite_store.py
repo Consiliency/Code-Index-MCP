@@ -416,8 +416,14 @@ def read_coverage_marker(conn: sqlite3.Connection) -> Optional[Dict[str, Any]]:
         if not _is_missing_schema_error(error):
             raise
         rows = []
-    if any(waits for _path, _language, waits in rows) and unavailable_grammar("cpp"):
-        rows = [row for row in rows if not row[2]]  # Another sync would change nothing yet.
+    waiting = sum(bool(waits) for _path, _language, waits in rows)
+    if waiting and unavailable_grammar("cpp"):
+        # C++ headers that are stored as C for now. Another sync would change nothing yet.
+        rows = [row for row in rows if not row[2]]
+        marker = marker or {"version": GRAMMAR_DEGRADATION_VERSION, "languages": {}}
+        entry = marker["languages"].get("cpp", {"grammars": ["cpp"], "deferred_files": 0})
+        entry = {**entry, "deferred_files": entry["deferred_files"] + waiting}
+        marker = {**marker, "languages": {**marker["languages"], "cpp": entry}}
     if not rows:
         return marker
     marker = marker or {"version": GRAMMAR_DEGRADATION_VERSION, "languages": {}}
